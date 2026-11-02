@@ -1,0 +1,16 @@
+{
+  "expo": {
+    "name": "Dump-IoT",
+    "slug": "dump-iot",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "assetBundlePatterns": ["**/*"],
+    "android": {
+      "package": "com.dumpiot.mobile"
+    },
+    "ios": {
+      "bundleIdentifier": "com.dumpiot.mobile"
+    }
+  }
+}
