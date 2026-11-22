@@ -81,3 +81,11 @@ cd api
 alembic revision --autogenerate -m "describe migration"
 alembic upgrade head
 ```
+
+La migración inicial `20261121_0001_initial_er_schema` crea las cinco tablas
+propuestas en el diagrama ER: `usuarios`, `sesiones_anonimas`,
+`categorias_material`, `historial_reciclaje` y `detalle_transaccion`.
+
+Los límites de peso y los puntos de cada categoría deben configurarse después
+de las pruebas físicas; la migración deja esos valores pendientes sin inventar
+umbrales todavía.
