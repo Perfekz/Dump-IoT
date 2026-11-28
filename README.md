@@ -12,6 +12,7 @@ independientes.
 - `mobile/`, `firmware/`, `hardware/`, `vision/`: componentes del producto.
 - `docs/`: documentación y diagramas.
 - `docker-compose.yml`: servicios locales de PostgreSQL, API y web.
+- [Guía de trabajo para Persona A (backend y datos)](docs/backend-persona-a.md).
 
 ## Ejecución con Docker Compose
 
