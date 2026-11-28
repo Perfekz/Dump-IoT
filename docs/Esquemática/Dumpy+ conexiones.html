@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dumpy+ conexiones</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: plano técnico de taller, claro y sobrio, para conectar sin dudas.
+   IDEA: la hoja de esquema eléctrico pegada junto al banco de trabajo.
+   PICTURE: el esquema completo con rieles de 12 V, 5 V y GND y cada cable con su color real.
+   COLOUR and TYPE: piedra #e7e4df, tinta negra, ladrillo #c8371e para advertencias; Schibsted Grotesk.
+   LAYOUT: título y tres reglas, esquema grande, tabla por componente, comprobaciones. */
+:root{color-scheme:light dark;
+--bg:light-dark(#e7e4df,#171513);--paper:light-dark(#fbfaf7,#211e1b);--ink:light-dark(#141210,#ece8e1);
+--mute:light-dark(#5d5850,#a9a298);--line:light-dark(#cfcac2,#3b3631);--brick:#c8371e;
+--box:light-dark(#ffffff,#2a2622);--boxs:light-dark(#141210,#cfc8bd)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(30px,5vw,46px);line-height:1.05;margin:0 0 12px;text-wrap:balance;font-weight:700}
+h2{font-size:22px;margin:0 0 14px;font-weight:700}
+.lead{max-width:68ch;color:var(--mute);margin:0 0 22px}
+.rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin:0;padding:0;list-style:none}
+.rules li{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:14px 16px}
+.rules b{display:block;margin-bottom:2px}
+.sheet{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:12px}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.scroll svg{display:block;width:100%;min-width:980px;height:auto}
+.hint{font-size:13px;color:var(--mute);margin:8px 4px 0}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin:12px 4px 0;font-size:14px}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend i{display:inline-block;width:26px;height:4px;border-radius:2px}
+table{width:100%;border-collapse:collapse;background:var(--paper);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--mute);font-weight:600}
+td:first-child{font-weight:600;white-space:nowrap}
+tr.grp td{background:var(--bg);font-weight:700;padding-top:14px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:baseline;border:1px solid var(--line)}
+.warn{border-left:4px solid var(--brick);border-radius:0;background:var(--paper);padding:14px 16px;margin:0 0 12px}
+.warn b{color:var(--brick)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:18px}
+ol{padding-left:22px;margin:0}ol li{margin-bottom:6px}
+svg text{font-family:"Schibsted Grotesk",system-ui,sans-serif}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 12px;padding-inline-start:8em;text-align:start;white-space:normal}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;color:var(--mute);font-weight:400}.stack td:empty{display:none}.stack tr.grp td{padding-inline-start:12px}.stack tr.grp td::before{content:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<section class="band">
+<div class="wrap">
+<h1>Dumpy+: así va conectado todo</h1>
+<p class="lead">Esquema del sistema completo funcionando sin laptop: la fuente de 12 V alimenta el sensor inductivo y el Buck; el Buck da 5 V a la ESP32 y a los dos servos; la ESP32 da 3.3 V al HX711.</p>
+<ul class="rules">
+<li><b>Todas las tierras unidas</b>Fuente, Buck, ESP32, HX711, sensor y servos comparten el mismo GND.</li>
+<li><b>A los GPIO solo llegan 3.3 V</b>El sensor pasa por el diodo 1N5817 y el HX711 se alimenta de 3V3, nunca de 5 V.</li>
+<li><b>USB o Buck, nunca los dos</b>Para programar, quiten el cable de 5 V del Buck al pin 5V y conecten el USB.</li>
+</ul>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap">
+<div class="sheet">
+<div class="scroll">
+<svg viewBox="0 0 1110 680" role="img" aria-label="Esquema eléctrico completo de Dumpy+">
+<defs>
+<style>
+.bx{fill:var(--box);stroke:var(--boxs);stroke-width:1.5}
+.t{fill:var(--ink);font-size:14px}.th{fill:var(--ink);font-size:16px;font-weight:700}.ts{fill:var(--mute);font-size:12px}
+.w{fill:none;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
+.v12{stroke:#d62828}.v5{stroke:#ef8a00}.v3{stroke:#c2185b}.g{stroke:#6b6f76}.sig{stroke:#e0b100}.sig2{stroke:#2a9d8f}
+.j{stroke:none}
+</style>
+</defs>
+
+<!-- rieles -->
+<path class="w v12" d="M335 150H965"/>
+<path class="w g" d="M250 185H1095"/>
+<path class="w v5" d="M470 220H1080"/>
+<text class="ts" x="330" y="146" text-anchor="end">+12 V</text>
+<text class="ts" x="245" y="181" text-anchor="end">GND</text>
+<text class="ts" x="465" y="216" text-anchor="end">+5 V</text>
+
+<!-- fuente y jack -->
+<rect class="bx" x="40" y="55" width="150" height="75" rx="6"/>
+<text class="th" x="115" y="88" text-anchor="middle">Fuente</text>
+<text class="ts" x="115" y="108" text-anchor="middle">12 V · 3 A</text>
+<path class="w g" d="M190 95H230" style="stroke-width:6"/>
+<rect class="bx" x="230" y="55" width="90" height="75" rx="6"/>
+<text class="t" x="275" y="90" text-anchor="middle">Jack</text>
+<text class="ts" x="310" y="76" text-anchor="end">⊕</text>
+<text class="ts" x="310" y="120" text-anchor="end">⊖</text>
+<path class="w v12" d="M320 72H335V150"/>
+<path class="w g" d="M320 115H350V185"/>
+
+<!-- buck -->
+<rect class="bx" x="440" y="35" width="190" height="85" rx="6"/>
+<text class="th" x="535" y="72" text-anchor="middle">Buck LM2596</text>
+<text class="ts" x="535" y="92" text-anchor="middle">ajustado a 5.0 V</text>
+<text class="ts" x="448" y="58">IN+</text><text class="ts" x="448" y="108">IN−</text>
+<text class="ts" x="622" y="58" text-anchor="end">OUT+</text><text class="ts" x="622" y="108" text-anchor="end">OUT−</text>
+<path class="w v12" d="M410 150V55H440"/>
+<path class="w g" d="M440 105H425V185"/>
+<path class="w v5" d="M630 55H660V220"/>
+<path class="w g" d="M630 105H645V185"/>
+
+<!-- capacitor -->
+<rect class="bx" x="745" y="240" width="100" height="48" rx="6"/>
+<text class="t" x="795" y="260" text-anchor="middle">Capacitor</text>
+<text class="ts" x="795" y="278" text-anchor="middle">1000 µF · 16 V</text>
+<path class="w v5" d="M770 240V220"/>
+<path class="w g" d="M820 240V185"/>
+
+<!-- ESP32 -->
+<rect class="bx" x="440" y="300" width="240" height="240" rx="8" style="stroke-width:2"/>
+<text class="th" x="560" y="395" text-anchor="middle">ESP32-S3-CAM</text>
+<text class="ts" x="560" y="415" text-anchor="middle">cámara OV3660 en su cinta</text>
+<text class="ts" x="560" y="525" text-anchor="middle">USB-C TTL: solo para programar</text>
+<text class="ts" x="480" y="318" text-anchor="middle">5V</text>
+<text class="ts" x="520" y="318" text-anchor="middle">GND</text>
+<text class="ts" x="565" y="318" text-anchor="middle">3V3</text>
+<text class="ts" x="448" y="444">IO14</text><text class="ts" x="448" y="494">IO21</text>
+<text class="ts" x="672" y="334" text-anchor="end">IO1</text>
+<text class="ts" x="672" y="434" text-anchor="end">IO42</text>
+<text class="ts" x="672" y="514" text-anchor="end">IO41</text>
+<path class="w v5" d="M480 300V220"/>
+<path class="w g" d="M520 300V185"/>
+<path class="w v3" d="M565 300V265H250V400H230"/>
+
+<!-- HX711 y celda -->
+<rect class="bx" x="60" y="380" width="170" height="140" rx="6"/>
+<text class="th" x="120" y="455" text-anchor="middle">HX711</text>
+<text class="ts" x="222" y="404" text-anchor="end">VCC</text>
+<text class="ts" x="222" y="424" text-anchor="end">GND</text>
+<text class="ts" x="222" y="444" text-anchor="end">DT</text>
+<text class="ts" x="222" y="494" text-anchor="end">SCK</text>
+<text class="ts" x="85" y="512" text-anchor="middle">E+</text><text class="ts" x="120" y="512" text-anchor="middle">E−</text>
+<text class="ts" x="155" y="512" text-anchor="middle">A−</text><text class="ts" x="190" y="512" text-anchor="middle">A+</text>
+<path class="w g" d="M230 420H265V185"/>
+<path class="w sig" d="M230 440H440"/>
+<path class="w sig2" d="M230 490H440"/>
+<path class="w" style="stroke:#d62828" d="M85 520V580"/>
+<path class="w" style="stroke:var(--ink)" d="M120 520V580"/>
+<path class="w" style="stroke:#b9b4ac" d="M155 520V580"/>
+<path class="w" style="stroke:#2e8b3e" d="M190 520V580"/>
+<rect class="bx" x="60" y="580" width="170" height="60" rx="6"/>
+<text class="t" x="145" y="606" text-anchor="middle">Celda de carga 10 kg</text>
+<text class="ts" x="145" y="625" text-anchor="middle">rojo · negro · blanco · verde</text>
+
+<!-- sensor inductivo + diodo -->
+<rect class="bx" x="880" y="250" width="180" height="110" rx="6"/>
+<text class="th" x="975" y="300" text-anchor="middle">Sensor inductivo</text>
+<text class="ts" x="975" y="320" text-anchor="middle">LJ12A3-4-Z/BX · NPN</text>
+<text class="ts" x="910" y="268" text-anchor="middle">marrón</text>
+<text class="ts" x="955" y="268" text-anchor="middle">azul</text>
+<text class="ts" x="888" y="350">negro</text>
+<path class="w v12" d="M910 250V150"/>
+<path class="w g" d="M955 250V185"/>
+<path class="w sig" d="M880 330H812"/>
+<path d="M770 318V342L806 330Z" fill="var(--ink)"/>
+<path d="M806 316V344" stroke="var(--ink)" stroke-width="4"/>
+<path class="w sig" d="M770 330H680"/>
+<text class="ts" x="790" y="366" text-anchor="middle">diodo 1N5817</text>
+<text class="ts" x="790" y="382" text-anchor="middle">franja hacia el negro</text>
+
+<!-- servos -->
+<rect class="bx" x="880" y="400" width="180" height="80" rx="6"/>
+<text class="th" x="960" y="436" text-anchor="middle">Servo 1</text>
+<text class="ts" x="960" y="456" text-anchor="middle">aceptado / inválido</text>
+<text class="ts" x="1052" y="424" text-anchor="end">rojo</text>
+<text class="ts" x="1052" y="464" text-anchor="end">marrón</text>
+<path class="w sig" d="M680 430H880"/>
+<path class="w v5" d="M1060 420H1080V220"/>
+<path class="w g" d="M1060 460H1095V185"/>
+
+<rect class="bx" x="880" y="520" width="180" height="80" rx="6"/>
+<text class="th" x="960" y="556" text-anchor="middle">Servo 2</text>
+<text class="ts" x="960" y="576" text-anchor="middle">lata / botella</text>
+<text class="ts" x="1052" y="544" text-anchor="end">rojo</text>
+<text class="ts" x="1052" y="584" text-anchor="end">marrón</text>
+<path class="w sig2" d="M680 510H720V560H880"/>
+<path class="w v5" d="M1060 540H1080V420"/>
+<path class="w g" d="M1060 580H1095V460"/>
+
+<!-- uniones -->
+<g class="j">
+<circle cx="335" cy="150" r="5" fill="#d62828"/><circle cx="410" cy="150" r="5" fill="#d62828"/><circle cx="910" cy="150" r="5" fill="#d62828"/>
+<circle cx="350" cy="185" r="5" fill="#6b6f76"/><circle cx="425" cy="185" r="5" fill="#6b6f76"/><circle cx="645" cy="185" r="5" fill="#6b6f76"/>
+<circle cx="520" cy="185" r="5" fill="#6b6f76"/><circle cx="265" cy="185" r="5" fill="#6b6f76"/><circle cx="820" cy="185" r="5" fill="#6b6f76"/>
+<circle cx="955" cy="185" r="5" fill="#6b6f76"/><circle cx="1095" cy="185" r="5" fill="#6b6f76"/><circle cx="1095" cy="460" r="5" fill="#6b6f76"/>
+<circle cx="660" cy="220" r="5" fill="#ef8a00"/><circle cx="480" cy="220" r="5" fill="#ef8a00"/><circle cx="770" cy="220" r="5" fill="#ef8a00"/>
+<circle cx="1080" cy="220" r="5" fill="#ef8a00"/><circle cx="1080" cy="420" r="5" fill="#ef8a00"/>
+</g>
+</svg>
+</div>
+<div class="legend">
+<span><i style="background:#d62828"></i>+12 V</span>
+<span><i style="background:#ef8a00"></i>+5 V (Buck)</span>
+<span><i style="background:#c2185b"></i>+3.3 V (ESP32)</span>
+<span><i style="background:#6b6f76"></i>GND</span>
+<span><i style="background:#e0b100"></i><i style="background:#2a9d8f"></i>Señales</span>
+</div>
+<p class="hint">Un punto marca una unión; dos cables que se cruzan sin punto no están conectados. En el teléfono, deslicen el esquema hacia los lados.</p>
+</div>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap">
+<h2>Cada cable, uno por uno</h2>
+<table class="stack">
+<thead><tr><th>Desde</th><th>Hacia</th><th>Nota</th></tr></thead>
+<tbody id="tabla"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band" style="padding-top:0">
+<div class="wrap cols">
+<div>
+<h2>Antes de enchufar</h2>
+<div class="warn"><b>Buck a 5.0 V.</b> Ajústenlo con el multímetro antes de conectarle la ESP32 o los servos; algunos vienen de fábrica con más voltaje.</div>
+<div class="warn"><b>Nunca al pin 3V3.</b> Los 5 V del Buck van al pin 5V de la ESP32. El 3V3 solo sale hacia el HX711.</div>
+<div class="warn"><b>Franja del diodo hacia el negro.</b> Si queda al revés, los 12 V del sensor pueden llegar al GPIO 1.</div>
+</div>
+<div>
+<h2>Si la ESP32 se reinicia</h2>
+<ol>
+<li>Confirmen que el capacitor de 1000 µF está entre +5 V y GND, con la pata marcada (−) en GND.</li>
+<li>Muevan los servos de uno en uno por código, nunca los dos a la vez.</li>
+<li>Si sigue pasando, usen un segundo Buck solo para los servos, con su OUT− unido al mismo GND.</li>
+</ol>
+</div>
+</div>
+</section>
+
+<script>
+{
+const T=[
+["Fuente y Buck"],
+["Jack ⊕","Buck IN+","12 V"],
+["Jack ⊖","Buck IN−","GND"],
+["Buck OUT+","Riel +5 V","5.0 V medidos con multímetro"],
+["Buck OUT−","Riel GND","Une todas las tierras"],
+["Capacitor +","Riel +5 V","1000 µF, 16 V o más"],
+["Capacitor −","Riel GND","Pata con la franja"],
+["ESP32-S3-CAM"],
+["Pin 5V","Riel +5 V","Solo sin el USB conectado"],
+["Pin GND","Riel GND",""],
+["Pin 3V3","HX711 VCC","Única salida de 3.3 V"],
+["GPIO 14","HX711 DT",""],
+["GPIO 21","HX711 SCK",""],
+["GPIO 1","Diodo, lado sin franja","Entrada del sensor"],
+["GPIO 42","Servo 1, naranja","Aceptado / inválido"],
+["GPIO 41","Servo 2, naranja","Lata / botella"],
+["HX711 y celda"],
+["HX711 GND","Riel GND",""],
+["Celda rojo","HX711 E+",""],
+["Celda negro","HX711 E−",""],
+["Celda blanco","HX711 A−","Si el peso sale negativo, intercambiar con verde"],
+["Celda verde","HX711 A+",""],
+["Sensor inductivo"],
+["Marrón","Jack ⊕ (12 V)","Necesita 6–36 V, no funciona con 5 V"],
+["Azul","Jack ⊖ (GND)",""],
+["Negro","Diodo, lado con franja","Nunca directo al GPIO"],
+["Servos"],
+["Rojo (ambos)","Riel +5 V","Cable directo, no por protoboard"],
+["Marrón (ambos)","Riel GND",""],
+["Naranja servo 1","GPIO 42",""],
+["Naranja servo 2","GPIO 41",""]
+];
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById('tabla').innerHTML=T.map(r=>r.length===1
+?`<tr class="grp"><td colspan="3">${esc(r[0])}</td></tr>`
+:`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+}
+</script>
+</body>
+</html>
