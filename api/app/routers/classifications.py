@@ -5,7 +5,10 @@ from json import JSONDecodeError
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+from app.db.session import get_db
 from app.schemas.classification import (
     ClassificationInferenceResponse,
     ClassificationMetadata,
@@ -16,6 +19,12 @@ from app.services.classification_input import (
     validate_image,
 )
 from app.vision.contracts import VisionProvider
+from app.services.classification_event_service import (
+    EventIdConflictError,
+    UnknownAnonymousSessionError,
+    find_classification_event,
+    persist_classification_event,
+)
 from app.vision.provider import UnavailableVisionProvider, VisionUnavailableError
 from app.validation_errors import translate_validation_errors
 
@@ -74,8 +83,14 @@ def verify_machine_access(
         422: {
             "description": "La solicitud o sus metadatos no cumplen el formato requerido."
         },
+        409: {
+            "description": "El UUID del evento ya fue usado con datos distintos."
+        },
         502: {
             "description": "El proveedor de visión devolvió dimensiones distintas a las de la imagen."
+        },
+        500: {
+            "description": "No fue posible persistir el resultado de clasificación."
         },
         503: {
             "description": "La autenticación de máquinas o el proveedor de visión no están disponibles."
@@ -88,6 +103,7 @@ async def classify_image(
         ...,
         description="Imagen JPEG o PNG enviada por la máquina.",
     ),
+    db: Session = Depends(get_db),
     _: None = Depends(verify_machine_access),
     vision_provider: VisionProvider = Depends(get_vision_provider),
 ) -> ClassificationInferenceResponse:
@@ -121,6 +137,25 @@ async def classify_image(
         ) from exc
 
     try:
+        existing_prediction = find_classification_event(
+            db,
+            event_id=parsed_metadata.event_id,
+            metadata=parsed_metadata,
+            image_bytes=validated_image.content,
+        )
+    except EventIdConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EVENT_ID_CONFLICT", "message": str(exc)},
+        ) from exc
+    if existing_prediction is not None:
+        return ClassificationInferenceResponse(
+            event_id=parsed_metadata.event_id,
+            machine_id=parsed_metadata.machine_id,
+            prediction=existing_prediction,
+        )
+
+    try:
         prediction = await run_in_threadpool(
             vision_provider.predict,
             validated_image.content,
@@ -144,6 +179,32 @@ async def classify_image(
                 ),
             },
         )
+
+    try:
+        prediction = persist_classification_event(
+            db,
+            metadata=parsed_metadata,
+            image_bytes=validated_image.content,
+            prediction=prediction,
+        )
+    except EventIdConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EVENT_ID_CONFLICT", "message": str(exc)},
+        ) from exc
+    except UnknownAnonymousSessionError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_ANONYMOUS_SESSION", "message": str(exc)},
+        ) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "PERSISTENCE_ERROR",
+                "message": "No fue posible guardar el resultado de clasificación.",
+            },
+        ) from exc
 
     return ClassificationInferenceResponse(
         event_id=parsed_metadata.event_id,

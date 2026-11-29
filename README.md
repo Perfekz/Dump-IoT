@@ -22,6 +22,34 @@ independientes.
 3. API: <http://localhost:8000/health>
 4. Panel: <http://localhost:5173>
 
+## Endpoints del backend
+
+Configura `JWT_SECRET_KEY` en `.env` con un valor aleatorio de al menos 32
+caracteres. Después de aplicar las migraciones, crea el primer administrador
+desde `api/` con `python -m app.bootstrap_admin`; el registro público solo crea
+cuentas de cliente.
+
+Rutas principales bajo `/api/v1`:
+
+- `POST /auth/register`, `POST /auth/token`: alta e inicio de sesión.
+- `GET/PATCH /users/me`, `GET /admin/users`: perfil y consulta administrativa.
+- `GET/POST /categories`, `PATCH /categories/{id}`: lectura y gestión admin.
+- `POST /anonymous-sessions`: crear sesión anónima para la máquina.
+- `POST /classifications`: recibir imagen y obtener inferencia; requiere clave
+  de máquina cuando está configurada. Sin pesos del modelo responde
+  `503 VISION_UNAVAILABLE`.
+- `GET /me/recycling-history`, `GET /admin/recycling-history`: historial propio
+  o global con filtros.
+- `GET /prizes`, `GET/POST/PATCH /admin/prizes`: catálogo y gestión de premios.
+- `POST /me/redemptions/{id}`: canjear un premio y descontar puntos de forma
+  atómica.
+- `GET /me/reward-history`, `GET /admin/reward-history`: historial de canjes.
+- `GET /admin/machine-history`: historial de inferencias, solo administrador.
+
+Los endpoints protegidos usan `Authorization: Bearer <token>`. El historial de
+máquina solo contiene eventos con inferencia completada; no almacena imágenes
+ni decisiones de aceptación.
+
 ## Preparar la aplicación móvil
 
 La aplicación móvil usa React Native con Expo. Se puede ejecutar localmente
@@ -87,6 +115,9 @@ alembic upgrade head
 La migración inicial `20261121_0001_initial_er_schema` crea las cinco tablas
 propuestas en el diagrama ER: `usuarios`, `sesiones_anonimas`,
 `categorias_material`, `historial_reciclaje` y `detalle_transaccion`.
+La revisión `20261128_0002_rewards_and_machine_events` agrega premios,
+historial de canjes, eventos de clasificación idempotentes y la restricción del
+saldo de puntos.
 
 Los límites de peso y los puntos de cada categoría deben configurarse después
 de las pruebas físicas; la migración deja esos valores pendientes sin inventar

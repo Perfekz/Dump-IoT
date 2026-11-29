@@ -5,14 +5,42 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from PIL import Image
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from app.db.base import Base
+from app.db.session import get_db
 from app.main import app
+from app.models.evento_clasificacion import EventoClasificacion
 from app.routers.classifications import get_vision_provider
 from app.schemas.classification import Detection, VisionPrediction
 from app.services.classification_input import MAX_IMAGE_BYTES
 
 
 client = TestClient(app)
+test_engine = create_engine(
+    "sqlite://",
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+TestSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=test_engine)
+
+
+def override_get_db():
+    db = TestSessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture(autouse=True)
+def isolate_database(monkeypatch):
+    Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
 
 
 def create_png() -> bytes:
@@ -70,6 +98,8 @@ def test_classification_returns_503_when_vision_is_unavailable(monkeypatch) -> N
     assert response.json()["detail"]["message"].startswith(
         "El proveedor de visión no está configurado."
     )
+    with TestSessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(EventoClasificacion)) == 0
 
 
 def test_classification_returns_prediction_from_injected_provider(monkeypatch) -> None:
@@ -95,6 +125,61 @@ def test_classification_returns_prediction_from_injected_provider(monkeypatch) -
     assert result["prediction"]["detections"][0]["class_name"] == "BOTELLA_PLASTICA"
     assert "accepted" not in result
     assert "points" not in result
+    with TestSessionLocal() as db:
+        assert db.scalar(select(func.count()).select_from(EventoClasificacion)) == 1
+
+
+def test_classification_replays_same_event_without_repeating_inference(monkeypatch) -> None:
+    set_open_development_auth(monkeypatch)
+
+    class CountingProvider(FakeVisionProvider):
+        calls = 0
+
+        def predict(self, image_bytes: bytes) -> VisionPrediction:
+            self.calls += 1
+            return super().predict(image_bytes)
+
+    provider = CountingProvider()
+    monkeypatch.setitem(app.dependency_overrides, get_vision_provider, lambda: provider)
+    metadata = create_metadata()
+    request = {
+        "data": {"metadata": json.dumps(metadata)},
+        "files": {"image": ("capture.png", create_png(), "image/png")},
+    }
+
+    first = client.post("/api/v1/classifications", **request)
+    second = client.post("/api/v1/classifications", **request)
+
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert provider.calls == 1
+
+
+def test_classification_rejects_reuse_of_event_id_with_different_metadata(monkeypatch) -> None:
+    set_open_development_auth(monkeypatch)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_vision_provider,
+        FakeVisionProvider,
+    )
+    metadata = create_metadata()
+    image = create_png()
+
+    first = client.post(
+        "/api/v1/classifications",
+        data={"metadata": json.dumps(metadata)},
+        files={"image": ("capture.png", image, "image/png")},
+    )
+    metadata["weight_g"] = 13.0
+    second = client.post(
+        "/api/v1/classifications",
+        data={"metadata": json.dumps(metadata)},
+        files={"image": ("capture.png", image, "image/png")},
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "EVENT_ID_CONFLICT"
 
 
 def test_classification_rejects_metadata_without_timezone(monkeypatch) -> None:

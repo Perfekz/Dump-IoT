@@ -26,9 +26,9 @@ Ejemplo de metadata:
 }
 ```
 
-Los UUID de evento permiten que el backend implemente idempotencia cuando se
-añada el repositorio persistente. En esta fase todavía no se guardan ni el
-evento ni la imagen.
+Los UUID de evento se guardan en PostgreSQL al completar una inferencia. El
+backend conserva lecturas, predicción, versión del modelo y un hash de la
+petición para aplicar idempotencia; no guarda la imagen.
 
 ## Respuesta cuando haya un proveedor de visión
 
@@ -54,8 +54,9 @@ La respuesta contiene únicamente inferencia visual:
 }
 ```
 
-No incluye `accepted` ni `points`: Persona A implementará la decisión de
-negocio combinando esta salida con categorías y lecturas físicas.
+No incluye `accepted` ni `points`: la predicción no es una decisión de negocio.
+El registro de una inferencia tampoco crea por sí mismo una transacción de
+reciclaje.
 
 ## Contrato de integración del modelo de visión
 
@@ -93,6 +94,10 @@ pruebas son solo fixtures de test; nunca se habilitan como proveedor real.
 
 - `503 VISION_UNAVAILABLE`: comportamiento esperado hasta integrar el
   proveedor. No se guarda imagen ni evento y no se otorgan puntos.
+- `409 EVENT_ID_CONFLICT`: el UUID ya existe pero los metadatos o la imagen no
+  coinciden con la petición original.
+- `500 PERSISTENCE_ERROR`: el proveedor clasificó, pero el evento no se pudo
+  guardar.
 - `401 INVALID_MACHINE_KEY`: falta una clave válida si se configuró
   `MACHINE_API_KEY`.
 - `503 MACHINE_AUTH_NOT_CONFIGURED`: no se proporcionó clave y no se habilitó
@@ -108,11 +113,8 @@ capturas reales de la cámara.
 
 La resolución fija de la cámara ESP32 todavía no está acordada, así que por
 ahora se validan límites máximos, no una resolución exacta. El servicio
-`LocalImageStorage` ya permite guardar una imagen validada con una clave UUID
-hexadecimal y escritura atómica. Repetir el mismo evento e imagen es idempotente;
-intentar guardar contenido distinto para ese UUID produce un conflicto. Devuelve
-la clave relativa, el tipo MIME y el SHA-256, pero es un módulo aislado: el
-endpoint aún no lo invoca ni persiste referencias.
+`LocalImageStorage` permite guardar una imagen validada fuera de PostgreSQL,
+pero el endpoint no lo invoca todavía.
 
 ## Desarrollo abierto
 
@@ -122,19 +124,19 @@ es `false`. No exponer ese modo a Internet ni usarlo en despliegues reales.
 Cuando `MACHINE_API_KEY` está configurada, la clave se exige aunque el modo
 abierto también esté habilitado.
 
-## Próximo paso de integración
+## Persistencia e historial de máquina
 
-Cuando Persona A acuerde y añada la migración/repository de eventos, la imagen
-podrá guardarse en el volumen local Fog y su referencia persistirse junto con
-el resultado. No modificar la migración inicial ya aplicada para incorporar
-este contrato.
+Después de una inferencia exitosa, el evento se persiste de manera idempotente.
+El endpoint `GET /api/v1/admin/machine-history` permite consultar eventos y
+filtrar por máquina y fechas; requiere JWT con rol `admin`. No almacena imágenes
+ni afirma aceptación. La migración nueva agrega `eventos_clasificacion`; la
+migración inicial aplicada no se modifica.
 
 La prueba de integración reproducible está en `api/integration_tests/` y usa
 un contenedor PostgreSQL efímero junto con un proveedor de visión simulado.
-El runner aplica las migraciones a esa base aislada antes de probar. Actualmente
-valida la conexión/migración de PostgreSQL y el recorrido HTTP del endpoint;
-cuando Persona A añada la persistencia, se deben extender las aserciones para
-verificar el evento guardado, la idempotencia y la referencia de imagen.
+El runner aplica las migraciones a esa base aislada antes de probar y valida el
+evento guardado. Las pruebas unitarias también verifican idempotencia y
+conflicto cuando un UUID se reutiliza con contenido distinto.
 Se ejecuta desde la raíz del repositorio:
 
 ```powershell

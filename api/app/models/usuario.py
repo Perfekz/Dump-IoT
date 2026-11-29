@@ -8,6 +8,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.historial_reciclaje import HistorialReciclaje
+    from app.models.historial_recompensa import HistorialRecompensa
 
 
 class Usuario(Base):
@@ -16,6 +17,10 @@ class Usuario(Base):
         CheckConstraint("rol IN ('admin', 'registrado')", name="ck_usuarios_rol"),
         CheckConstraint("puntos_acumulados >= 0", name="ck_usuarios_puntos_acumulados"),
         CheckConstraint("puntos_canjeados >= 0", name="ck_usuarios_puntos_canjeados"),
+        CheckConstraint(
+            "puntos_canjeados <= puntos_acumulados",
+            name="ck_usuarios_puntos_disponibles",
+        ),
     )
 
     id_usuario: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -32,5 +37,8 @@ class Usuario(Base):
     )
 
     historial_reciclaje: Mapped[list["HistorialReciclaje"]] = relationship(
+        back_populates="usuario"
+    )
+    historial_recompensas: Mapped[list["HistorialRecompensa"]] = relationship(
         back_populates="usuario"
     )

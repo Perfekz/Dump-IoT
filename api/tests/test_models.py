@@ -17,6 +17,9 @@ def test_initial_er_metadata_contains_proposed_tables() -> None:
         "categorias_material",
         "historial_reciclaje",
         "detalle_transaccion",
+        "premios",
+        "historial_recompensas",
+        "eventos_clasificacion",
     }
 
 

@@ -2,7 +2,15 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from app.routers.categories import router as categories_router
 from app.routers.classifications import router as classifications_router
+from app.routers.auth import router as auth_router
+from app.routers.history import router as history_router
+from app.routers.machine_history import router as machine_history_router
+from app.routers.recycling import router as recycling_router
+from app.routers.rewards import router as rewards_router
+from app.routers.sessions import router as sessions_router
+from app.routers.users import router as users_router
 from app.validation_errors import translate_validation_errors
 
 app = FastAPI(
@@ -11,6 +19,14 @@ app = FastAPI(
     version="0.1.0",
 )
 app.include_router(classifications_router, prefix="/api/v1")
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(users_router, prefix="/api/v1")
+app.include_router(categories_router, prefix="/api/v1")
+app.include_router(sessions_router, prefix="/api/v1")
+app.include_router(recycling_router, prefix="/api/v1")
+app.include_router(history_router, prefix="/api/v1")
+app.include_router(rewards_router, prefix="/api/v1")
+app.include_router(machine_history_router, prefix="/api/v1")
 
 
 @app.exception_handler(RequestValidationError)

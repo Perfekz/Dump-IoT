@@ -2,6 +2,7 @@ import json
 from datetime import datetime, timezone
 from io import BytesIO
 from uuid import uuid4
+from uuid import UUID
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -86,3 +87,12 @@ def test_classification_flow_with_postgres_and_simulated_vision(monkeypatch) -> 
     assert result["prediction"]["detections"][0]["class_name"] == "BOTELLA_PLASTICA"
     assert "accepted" not in result
     assert "points" not in result
+    with engine.connect() as connection:
+        event_count = connection.execute(
+            text(
+                "SELECT count(*) FROM eventos_clasificacion "
+                "WHERE event_id = :event_id"
+            ),
+            {"event_id": UUID(metadata["event_id"])},
+        ).scalar_one()
+    assert event_count == 1

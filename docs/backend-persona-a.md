@@ -25,13 +25,28 @@ forma parte de una petición ni del trabajo de Persona A.
   Swagger y el endpoint `/health`.
 - `api/app/models/` contiene modelos SQLAlchemy para usuarios, sesiones
   anónimas, categorías, historial y detalles.
-- `api/app/db/session.py` crea el engine y `SessionLocal`, pero todavía falta
-  conectarlo a las rutas mediante una dependencia de sesión.
+- `api/app/db/session.py` crea el engine, `SessionLocal` y la dependencia
+  `get_db` para las rutas.
 - `api/alembic/versions/20261121_0001_initial_er_schema.py` crea las cinco
   tablas del diagrama ER.
+- `api/alembic/versions/20261128_0002_rewards_and_machine_events.py` agrega
+  premios, canjes, eventos de clasificación y la restricción del saldo.
 - Alembic carga `Base.metadata` y `alembic-utils` está instalado y registrado
   para futuras entidades PostgreSQL.
-- Todavía no existen routers funcionales de categorías, sesiones o reciclaje.
+- Existen rutas para autenticación, usuarios, categorías, sesiones anónimas,
+  reciclaje, historiales, premios, canjes y eventos de máquina.
+- El primer administrador se crea manualmente con
+  `python -m app.bootstrap_admin`; el registro público siempre crea clientes.
+- La categoría ya almacena los puntos por objeto y la respuesta de una
+  transacción incluye el desglose por categoría, puntos por objeto y puntos
+  totales. Para un usuario registrado, el acumulado se actualiza en la misma
+  transacción que el historial y sus detalles.
+- Los canjes descuentan puntos disponibles de forma atómica y guardan el costo
+  y nombre del premio en el historial.
+- La inferencia exitosa se guarda de forma idempotente por UUID y hash de
+  petición; las imágenes no se guardan en PostgreSQL.
+- El proveedor de visión real sigue sin configurarse. La ruta responde
+  `503 VISION_UNAVAILABLE` hasta que estén disponibles los pesos.
 
 La migración `20261121_0001_initial_er_schema` ya fue aplicada. No editarla ni
 reutilizar su identificador: todo cambio de esquema debe ir en una revisión
@@ -41,8 +56,8 @@ nueva de Alembic.
 
 ### 1. Conectar FastAPI con PostgreSQL
 
-- Crear una dependencia `get_db` que entregue una sesión SQLAlchemy por
-  petición y siempre la cierre.
+- La dependencia `get_db` entrega una sesión SQLAlchemy por petición y siempre
+  la cierra.
 - Definir claramente el manejo de commit y rollback. Una operación de dominio
   que cree historial y detalles debe confirmarse como una única transacción.
 - No crear tablas con `Base.metadata.create_all()` al iniciar la API; el
@@ -50,26 +65,38 @@ nueva de Alembic.
 
 ### 2. Implementar los primeros endpoints de dominio
 
-Empezar por operaciones que no dependen de visión:
+Los endpoints de usuario y catálogo no dependen de visión:
 
-- `GET /api/v1/categories`: consultar categorías, pesos permitidos y puntos.
-- `POST /api/v1/anonymous-sessions`: crear una sesión anónima.
-- Preparar servicios para registrar una transacción de reciclaje y sus
-  detalles, pero aceptar puntos únicamente desde una decisión validada del
-  backend, nunca desde un valor enviado por el móvil o el ESP32.
-- Preparar consultas de historial con autorización adecuada. No exponer
-  historiales anónimos usando únicamente un ID secuencial como credencial.
+- `POST /api/v1/auth/register` y `POST /api/v1/auth/token`: registro cliente e
+  inicio de sesión JWT.
+- `GET/PATCH /api/v1/users/me` y `GET /api/v1/admin/users`: perfiles con
+  autorización por rol.
+- `GET/POST /api/v1/categories` y `PATCH /api/v1/categories/{id}`: lectura
+  pública y gestión administrativa de categorías/puntos.
+- `GET /api/v1/me/recycling-history` y
+  `GET /api/v1/admin/recycling-history`: historial propio o global filtrable.
+- `GET/POST/PATCH /api/v1/admin/prizes`, `GET /api/v1/prizes` y
+  `POST /api/v1/me/redemptions/{id}`: catálogo y canje inmediato.
+- `GET /api/v1/me/reward-history` y
+  `GET /api/v1/admin/reward-history`: historial de canjes propio o global.
+- `GET /api/v1/admin/machine-history`: historial de inferencias, solo admin.
 
 Las rutas deben validar entrada/salida con schemas Pydantic y delegar la
 lógica de persistencia/reglas a servicios. Evitar colocar SQLAlchemy y reglas
 de puntos directamente en los endpoints.
+
+El secreto JWT se configura en `JWT_SECRET_KEY` y debe tener al menos 32
+caracteres. El token dura `JWT_ACCESS_TOKEN_MINUTES` (30 por defecto). Nunca se
+acepta el rol desde el registro público.
 
 ### 3. Reglas de puntos y relaciones
 
 - `puntos_otorgados` en `categorias_material` debe representar el valor
   configurado por objeto, sujeto a confirmación del equipo.
 - Para una aceptación, `puntos_generados` se calcula en el backend usando la
-  categoría; `puntos_totales` es el total de los detalles de la transacción.
+  categoría; cada detalle expone los puntos por objeto y su subtotal.
+  `puntos_totales` suma los subtotales de todos los detalles y, para usuarios
+  registrados, se añade atómicamente a `puntos_acumulados`.
 - Una fila de `historial_reciclaje` debe corresponder a un usuario registrado
   o a una sesión anónima, nunca a ambos ni a ninguno.
 - Validar rango de peso usando los límites almacenados en la categoría.
@@ -77,6 +104,12 @@ de puntos directamente en los endpoints.
   con pruebas físicas y evaluación del modelo.
 - Una predicción de visión por sí sola no concede puntos. La aceptación
   requiere superar las reglas configuradas y las comprobaciones físicas.
+- El endpoint de transacciones requiere autenticación de máquina (salvo el modo
+  abierto explícito de desarrollo). La integración que garantice que solo una
+  decisión Fog validada invoque el servicio sigue pendiente; no conectar el
+  endpoint al móvil antes de completar esa integración.
+- El canje es inmediato, no maneja inventario y aumenta `puntos_canjeados` solo
+  si el saldo disponible alcanza el costo del premio.
 
 ## Coordinación con Persona B
 
@@ -84,25 +117,18 @@ El contrato inicial acordado está en [fog-api-contract.md](fog-api-contract.md)
 la petición usa `multipart/form-data` con `metadata` JSON y un archivo `image`;
 la metadata incluye UUID `event_id`, `machine_id`, peso, sensor, hora y sesión
 anónima opcional. El proveedor de visión devuelve detecciones, confianza y
-versión del modelo, pero no aceptación ni puntos. Mientras el proveedor real
-no esté configurado, la ruta devuelve `503 VISION_UNAVAILABLE` y no persiste.
+versión del modelo, pero no aceptación ni puntos. Si el proveedor no está
+configurado, la ruta devuelve `503 VISION_UNAVAILABLE` y no persiste.
 
-El endpoint de Persona B valida y procesa la imagen, pero el esquema actual no
-guarda eventos, máquinas ni referencias de imágenes. Persona A debe acordar el
-modelo y añadir una migración nueva para la persistencia idempotente del
-evento; después de eso se conectará el volumen local de capturas a ese
-repository. Las imágenes no se guardan en PostgreSQL.
+Cuando la inferencia sí se completa, `eventos_clasificacion` persiste las
+lecturas, predicción, versión de modelo y hash de la petición. Repetir el mismo
+UUID con los mismos datos devuelve el resultado persistido; reutilizarlo con
+datos distintos devuelve `409 EVENT_ID_CONFLICT`. La imagen no se guarda en
+PostgreSQL.
 
-Persona A debe ser responsable de las revisiones Alembic y del modelo/repository
-de eventos que se acuerde. Persona B puede implementar el router de recepción
-y el adaptador `VisionProvider` en sus propios módulos, trabajando contra ese
-contrato. Así se evita que ambas personas editen la misma migración.
-
-Una posible ampliación, que debe aprobarse antes de codificar, es una tabla
-`eventos_clasificacion` con UUID único de evento, máquina, lecturas físicas,
-estado, metadatos de predicción, decisión y referencia a la transacción
-resultante. La imagen se guarda fuera de PostgreSQL; la base de datos almacena
-su ruta o identificador.
+La revisión Alembic y el modelo/repository de eventos ya están en Persona A.
+Persona B puede implementar el adaptador `VisionProvider` en su módulo,
+trabajando contra el contrato y sin modificar la migración.
 
 ## Estructura sugerida para los módulos de Persona A
 
@@ -144,6 +170,11 @@ funciones simples y evitar capas adicionales si no aportan separación útil.
 
 - La API obtiene y cierra sesiones de base de datos correctamente.
 - Categorías y sesiones anónimas se pueden consultar/crear mediante la API.
+- Los clientes no pueden asignarse roles administrativos ni consultar datos
+  privados de otros usuarios.
+- Los canjes descuentan saldo y guardan historial como una operación atómica.
+- Los eventos solo se registran después de una inferencia exitosa; el proveedor
+  real y la decisión de aceptación siguen pendientes.
 - Las reglas y persistencia están en servicios testeables.
 - Las operaciones que escriben historial y detalles son atómicas.
 - No se otorgan puntos desde datos no confiables del cliente.

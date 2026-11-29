@@ -4,6 +4,9 @@ from app.models.sesion_anonima import SesionAnonima
 from app.models.categoria_material import CategoriaMaterial
 from app.models.historial_reciclaje import HistorialReciclaje
 from app.models.detalle_transaccion import DetalleTransaccion
+from app.models.premio import Premio
+from app.models.historial_recompensa import HistorialRecompensa
+from app.models.evento_clasificacion import EventoClasificacion
 
 __all__ = [
     "Base",
@@ -12,4 +15,7 @@ __all__ = [
     "CategoriaMaterial",
     "HistorialReciclaje",
     "DetalleTransaccion",
+    "Premio",
+    "HistorialRecompensa",
+    "EventoClasificacion",
 ]

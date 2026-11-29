@@ -2,7 +2,10 @@ alembic==1.16.1
 alembic-utils==0.8.8
 fastapi==0.115.6
 httpx==0.28.1
+email-validator==2.2.0
+PyJWT==2.10.1
 Pillow==11.3.0
+pwdlib[argon2]==0.2.1
 psycopg[binary]==3.2.3
 pytest==8.3.4
 python-multipart==0.0.20
