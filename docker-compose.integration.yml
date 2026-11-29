@@ -1,0 +1,27 @@
+services:
+  integration-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: dump_iot_integration
+      POSTGRES_USER: dump_iot_test
+      POSTGRES_PASSWORD: dump_iot_test
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dump_iot_test -d dump_iot_integration"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api-integration-tests:
+    build:
+      context: ./api
+    command:
+      - sh
+      - -c
+      - alembic upgrade head && python -m pytest integration_tests -q
+    environment:
+      DATABASE_URL: postgresql+psycopg://dump_iot_test:dump_iot_test@integration-db:5432/dump_iot_integration
+      ALLOW_UNAUTHENTICATED_MACHINES: "true"
+      MACHINE_API_KEY: ""
+    depends_on:
+      integration-db:
+        condition: service_healthy

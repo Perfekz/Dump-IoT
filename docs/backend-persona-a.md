@@ -80,19 +80,18 @@ de puntos directamente en los endpoints.
 
 ## Coordinación con Persona B
 
-Antes de implementar persistencia para la entrada Fog, acordar juntos:
+El contrato inicial acordado está en [fog-api-contract.md](fog-api-contract.md):
+la petición usa `multipart/form-data` con `metadata` JSON y un archivo `image`;
+la metadata incluye UUID `event_id`, `machine_id`, peso, sensor, hora y sesión
+anónima opcional. El proveedor de visión devuelve detecciones, confianza y
+versión del modelo, pero no aceptación ni puntos. Mientras el proveedor real
+no esté configurado, la ruta devuelve `503 VISION_UNAVAILABLE` y no persiste.
 
-- Formato de petición desde el dispositivo: identificador idempotente del
-  evento, identificador de máquina, peso, lectura inductiva, hora, sesión
-  opcional e imagen.
-- Formato de salida del proveedor de visión: clase, confianza y versión del
-  modelo. El proveedor no decide puntos.
-- Qué se devuelve si visión no está disponible: estado pendiente o error
-  explícito, sin aceptación por defecto.
-- Qué datos de cada evento se guardan y la política para conservar o borrar
-  las imágenes.
-- Si se crea una tabla `maquinas` o se usa un identificador externo durante el
-  prototipo. El ER actual no contiene máquinas ni eventos de clasificación.
+El endpoint de Persona B valida y procesa la imagen, pero el esquema actual no
+guarda eventos, máquinas ni referencias de imágenes. Persona A debe acordar el
+modelo y añadir una migración nueva para la persistencia idempotente del
+evento; después de eso se conectará el volumen local de capturas a ese
+repository. Las imágenes no se guardan en PostgreSQL.
 
 Persona A debe ser responsable de las revisiones Alembic y del modelo/repository
 de eventos que se acuerde. Persona B puede implementar el router de recepción
