@@ -24,6 +24,57 @@ final de la máquina.
 - Los códigos de destino de la respuesta son lógicos. No accionan directamente
   motores, compuertas ni otros actuadores.
 
+## Conexión inalámbrica inicial (Wi-Fi en la LAN)
+
+La primera conexión es ESP32 ↔ Fog por Wi-Fi dentro de la misma red local; no
+publica la API en Internet. Conectar ambos a una red privada que no tenga
+aislamiento entre clientes y usar una IP estable para la computadora Fog.
+En Windows, consultar `ipconfig` y usar la dirección IPv4 del adaptador Wi-Fi,
+no `127.0.0.1`, `localhost` ni la IP de Docker.
+
+En el `.env` local de la computadora, configurar:
+
+```dotenv
+API_BIND_ADDRESS=192.168.1.10
+API_PORT=8000
+```
+
+Reemplazar `192.168.1.10` por la IP real del adaptador Wi-Fi. Luego recrear la
+API con `docker compose up -d --force-recreate api` y comprobar desde la
+computadora `http://192.168.1.10:8000/health`. Para que la dirección no cambie,
+reservarla en el router. El binding predeterminado sigue siendo `127.0.0.1`.
+
+En Windows, antes de cambiar el binding, comprobar que el adaptador Wi-Fi es
+una red Privada controlada. Si aparece como Pública, mantener el binding en
+`127.0.0.1`. En una PowerShell ejecutada como Administrador, y solo en una red
+confiable, se puede cambiar el perfil y permitir TCP/8000 únicamente desde la
+subred local:
+
+```powershell
+Set-NetConnectionProfile -InterfaceAlias "Wi-Fi" -NetworkCategory Private
+New-NetFirewallRule -DisplayName "Dump-IoT Fog API (LAN)" -Direction Inbound `
+  -Action Allow -Protocol TCP -LocalPort 8000 -Profile Private `
+  -RemoteAddress LocalSubnet -InterfaceAlias "Wi-Fi"
+```
+
+Después configurar `API_BIND_ADDRESS` con la IPv4 Wi-Fi del host y
+`API_PORT=8000`, y recrear la API. No crear una regla para redes Públicas ni
+configurar reenvío de puertos en el router. El `.env` local no debe copiarse al
+repositorio.
+
+Para probar desde MicroPython, copiar `firmware/esp32/wifi_config.example.py`
+al ESP32 como `wifi_config.py`, completar allí SSID, contraseña e IP Fog, y
+ejecutar `firmware/esp32/wifi_smoke_test.py`. El archivo de configuración real
+está excluido de Git. La prueba conecta a Wi-Fi y consulta `/health`; confirma
+la conectividad, pero todavía no envía una clasificación ni sustituye la
+prueba del endpoint con una captura.
+
+La prueba usa HTTP sin cifrar y solo es apropiada para una red de laboratorio
+privada y controlada. Mantener configurada `MACHINE_API_KEY` para las
+clasificaciones; para redes no confiables o acceso por Internet hace falta
+HTTPS y un mecanismo de acceso remoto acordado. No exponer PostgreSQL ni abrir
+puertos públicos.
+
 ## Secuencia esperada en el ESP32
 
 1. Detectar localmente la presencia de un objeto en la cabina. Si no hay objeto,
@@ -220,9 +271,10 @@ El cuerpo de error usa `detail.code` y `detail.message`; algunas respuestas
   clave de máquina fuera del QR y del repositorio.
 - Desde el ESP32, `localhost` apunta al propio ESP32, no al nodo Fog. Usar la
   dirección o nombre de host del nodo Fog alcanzable en la red.
-- En el entorno local actual, Compose publica la API en `127.0.0.1:8000`; por
-  tanto, el ESP32 no puede alcanzarla por LAN hasta que se configure un binding
-  de red apropiado y se limite el acceso con firewall y clave de máquina.
+- Por defecto, Compose publica la API en `127.0.0.1:8000`. Para la prueba Wi-Fi
+  LAN, configurar `API_BIND_ADDRESS` con la IPv4 Wi-Fi del host y limitar el
+  acceso con firewall y clave de máquina; no usar `0.0.0.0` ni publicar el
+  puerto en Internet.
 
 ## Sesión y puntos: fuera del contrato actual
 
@@ -239,9 +291,9 @@ atómica y puntos queda pendiente del backend.
 
 ## Pendientes antes de una prueba física completa
 
-1. Confirmar el identificador de máquina, la dirección Fog accesible desde la
-   red del ESP32, el binding del puerto, TLS/firewall y aprovisionamiento de la
-   clave.
+1. Probar desde el ESP32 el enlace Wi-Fi LAN y la petición multipart real;
+   reservar una IP estable y acordar TLS/firewall y aprovisionamiento de la
+   clave antes de usar redes no confiables.
 2. Acordar resolución, compresión y calidad de imagen de la cámara.
 3. Medir envases vacíos y calibrar rangos de peso, así como el umbral de
    confianza con resultados del modelo.

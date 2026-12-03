@@ -7,3 +7,4 @@ node_modules/
 .expo/
 dist/
 *.log
+firmware/esp32/wifi_config.py
