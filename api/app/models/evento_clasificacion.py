@@ -34,6 +34,7 @@ class EventoClasificacion(Base):
     request_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     model_version: Mapped[str] = mapped_column(String(100), nullable=False)
     prediction: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    decision: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     fecha_registro: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

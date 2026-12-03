@@ -5,4 +5,4 @@ from app.schemas.classification import VisionPrediction
 
 class VisionProvider(Protocol):
     def predict(self, image_bytes: bytes) -> VisionPrediction:
-        """Return visual detections for one image."""
+        """Clasifica una imagen y devuelve su resultado visual."""

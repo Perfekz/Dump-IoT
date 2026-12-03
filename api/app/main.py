@@ -1,10 +1,15 @@
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncGenerator
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from app.routers.auth import router as auth_router
 from app.routers.categories import router as categories_router
 from app.routers.classifications import router as classifications_router
-from app.routers.auth import router as auth_router
 from app.routers.history import router as history_router
 from app.routers.machine_history import router as machine_history_router
 from app.routers.recycling import router as recycling_router
@@ -12,11 +17,26 @@ from app.routers.rewards import router as rewards_router
 from app.routers.sessions import router as sessions_router
 from app.routers.users import router as users_router
 from app.validation_errors import translate_validation_errors
+from app.vision.provider import (
+    UltralyticsVisionProvider,
+    UnavailableVisionProvider,
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    model_path = os.getenv("VISION_MODEL_PATH")
+    if model_path:
+        app.state.vision_provider = UltralyticsVisionProvider(Path(model_path))
+    else:
+        app.state.vision_provider = UnavailableVisionProvider()
+    yield
 
 app = FastAPI(
     title="API de Dump-IoT",
     description="API para recibir capturas de las máquinas y obtener inferencias visuales.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 app.include_router(classifications_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")

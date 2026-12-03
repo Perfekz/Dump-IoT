@@ -1,0 +1,5 @@
+**
+!api/
+!api/**
+!integration/
+!integration/**

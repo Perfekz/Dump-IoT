@@ -31,6 +31,8 @@ forma parte de una petición ni del trabajo de Persona A.
   tablas del diagrama ER.
 - `api/alembic/versions/20261128_0002_rewards_and_machine_events.py` agrega
   premios, canjes, eventos de clasificación y la restricción del saldo.
+- `api/alembic/versions/20261203_0003_classification_decision.py` agrega la
+  decisión de aceptación persistida al evento de clasificación.
 - Alembic carga `Base.metadata` y `alembic-utils` está instalado y registrado
   para futuras entidades PostgreSQL.
 - Existen rutas para autenticación, usuarios, categorías, sesiones anónimas,
@@ -43,10 +45,13 @@ forma parte de una petición ni del trabajo de Persona A.
   transacción que el historial y sus detalles.
 - Los canjes descuentan puntos disponibles de forma atómica y guardan el costo
   y nombre del premio en el historial.
-- La inferencia exitosa se guarda de forma idempotente por UUID y hash de
-  petición; las imágenes no se guardan en PostgreSQL.
-- El proveedor de visión real sigue sin configurarse. La ruta responde
-  `503 VISION_UNAVAILABLE` hasta que estén disponibles los pesos.
+- El proveedor YOLO11n-cls usa `integration/models/best.pt`; devuelve una clase
+  Top-1 y confianza. La imagen no se guarda en PostgreSQL.
+- La clasificación combina predicción, peso e inductivo y persiste la decisión
+  junto con la inferencia, de forma idempotente por UUID y hash de petición.
+- La política de aceptación está conectada al endpoint, pero sus rangos de
+  peso y confianza son provisionales. La decisión todavía no crea una
+  transacción ni otorga puntos.
 
 La migración `20261121_0001_initial_er_schema` ya fue aplicada. No editarla ni
 reutilizar su identificador: todo cambio de esquema debe ir en una revisión
@@ -79,7 +84,8 @@ Los endpoints de usuario y catálogo no dependen de visión:
   `POST /api/v1/me/redemptions/{id}`: catálogo y canje inmediato.
 - `GET /api/v1/me/reward-history` y
   `GET /api/v1/admin/reward-history`: historial de canjes propio o global.
-- `GET /api/v1/admin/machine-history`: historial de inferencias, solo admin.
+- `GET /api/v1/admin/machine-history`: historial de inferencias y decisiones,
+  solo admin.
 
 Las rutas deben validar entrada/salida con schemas Pydantic y delegar la
 lógica de persistencia/reglas a servicios. Evitar colocar SQLAlchemy y reglas
@@ -100,8 +106,10 @@ acepta el rol desde el registro público.
 - Una fila de `historial_reciclaje` debe corresponder a un usuario registrado
   o a una sesión anónima, nunca a ambos ni a ninguno.
 - Validar rango de peso usando los límites almacenados en la categoría.
-- No fijar todavía rangos ni umbrales de confianza arbitrarios: se acuerdan
-  con pruebas físicas y evaluación del modelo.
+- El prototipo usa rangos de peso y confianza provisionales para poder probar
+  el flujo. Deben calibrarse con muestras físicas y evaluación del modelo; no
+  tratarlos como valores definitivos ni confundirlos con los límites de peso
+  configurados en `categorias_material`.
 - Una predicción de visión por sí sola no concede puntos. La aceptación
   requiere superar las reglas configuradas y las comprobaciones físicas.
 - El endpoint de transacciones requiere autenticación de máquina (salvo el modo
@@ -113,22 +121,23 @@ acepta el rol desde el registro público.
 
 ## Coordinación con Persona B
 
-El contrato inicial acordado está en [fog-api-contract.md](fog-api-contract.md):
+El contrato de clasificación está en [fog-api-contract.md](fog-api-contract.md):
 la petición usa `multipart/form-data` con `metadata` JSON y un archivo `image`;
 la metadata incluye UUID `event_id`, `machine_id`, peso, sensor, hora y sesión
-anónima opcional. El proveedor de visión devuelve detecciones, confianza y
-versión del modelo, pero no aceptación ni puntos. Si el proveedor no está
-configurado, la ruta devuelve `503 VISION_UNAVAILABLE` y no persiste.
+anónima opcional. YOLO11n-cls devuelve Top-1, confianza y versión del modelo;
+el backend devuelve además una decisión provisional. La respuesta no crea
+transacciones ni otorga puntos. El contrato dirigido al ESP32 está en
+[firmware-api-contract.md](firmware-api-contract.md).
 
 Cuando la inferencia sí se completa, `eventos_clasificacion` persiste las
-lecturas, predicción, versión de modelo y hash de la petición. Repetir el mismo
-UUID con los mismos datos devuelve el resultado persistido; reutilizarlo con
-datos distintos devuelve `409 EVENT_ID_CONFLICT`. La imagen no se guarda en
-PostgreSQL.
+lecturas, predicción, decisión, versión de modelo y hash de la petición.
+Repetir el mismo UUID con los mismos datos devuelve el resultado persistido;
+reutilizarlo con datos distintos devuelve `409 EVENT_ID_CONFLICT`. La imagen no
+se guarda en PostgreSQL.
 
-La revisión Alembic y el modelo/repository de eventos ya están en Persona A.
-Persona B puede implementar el adaptador `VisionProvider` en su módulo,
-trabajando contra el contrato y sin modificar la migración.
+La integración del proveedor y la decisión provisional ya están en el
+backend. La migración más reciente para persistir la decisión es
+`20261203_0003_classification_decision`; no modificar revisiones ya aplicadas.
 
 ## Estructura sugerida para los módulos de Persona A
 
@@ -173,8 +182,9 @@ funciones simples y evitar capas adicionales si no aportan separación útil.
 - Los clientes no pueden asignarse roles administrativos ni consultar datos
   privados de otros usuarios.
 - Los canjes descuentan saldo y guardan historial como una operación atómica.
-- Los eventos solo se registran después de una inferencia exitosa; el proveedor
-  real y la decisión de aceptación siguen pendientes.
+- Los eventos y decisiones se registran después de una inferencia exitosa.
+  Falta vincular una decisión aceptada a una transacción idempotente y a la
+  identidad/sesión activa de la persona.
 - Las reglas y persistencia están en servicios testeables.
 - Las operaciones que escriben historial y detalles son atómicas.
 - No se otorgan puntos desde datos no confiables del cliente.
@@ -191,10 +201,15 @@ Con Docker Desktop iniciado, desde la raíz del repositorio:
 
 ```powershell
 docker compose up -d --build db api
-docker compose exec -T api alembic upgrade head
-docker compose exec -T api alembic current
-docker compose exec -T api alembic check
+docker compose exec -T api python -m alembic upgrade head
+docker compose exec -T api python -m alembic current
+docker compose exec -T api python -m alembic check
 ```
+
+El hostname `db` del `DATABASE_URL` resuelve dentro de la red de Compose, no
+desde Python ejecutado directamente en Windows. Ejecutar Alembic dentro del
+contenedor API, o configurar una URL de host que use `localhost` y el puerto
+publicado para una ejecución local fuera de Docker.
 
 Para las pruebas:
 
@@ -203,6 +218,6 @@ Set-Location api
 python -m pytest tests
 ```
 
-No usar `docker compose run api ...` para migrar si ya existe un contenedor API
-con el nombre del proyecto; ejecutar Alembic con `docker compose exec -T api`
-evita crear otra instancia con el mismo nombre.
+Si el contenedor API todavía no incluye la migración nueva, reconstruirlo antes
+de `exec`; si no hay un contenedor API en ejecución, se puede usar un contenedor
+temporal con `docker compose run --rm --build api python -m alembic upgrade head`.

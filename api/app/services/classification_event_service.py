@@ -1,4 +1,5 @@
 import hashlib
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import select
@@ -8,7 +9,12 @@ from uuid import UUID
 
 from app.models.evento_clasificacion import EventoClasificacion
 from app.models.sesion_anonima import SesionAnonima
-from app.schemas.classification import ClassificationMetadata, VisionPrediction
+from app.schemas.classification import (
+    AcceptanceDecision,
+    ClassificationMetadata,
+    VisionPrediction,
+)
+from app.services.acceptance_service import decide_acceptance
 
 
 class EventIdConflictError(ValueError):
@@ -17,6 +23,12 @@ class EventIdConflictError(ValueError):
 
 class UnknownAnonymousSessionError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class ClassificationEventResult:
+    prediction: VisionPrediction
+    decision: AcceptanceDecision
 
 
 def _request_fingerprint(metadata: ClassificationMetadata, image_bytes: bytes) -> str:
@@ -33,7 +45,7 @@ def find_classification_event(
     event_id: UUID,
     metadata: ClassificationMetadata,
     image_bytes: bytes,
-) -> VisionPrediction | None:
+) -> ClassificationEventResult | None:
     event = db.get(EventoClasificacion, event_id)
     if event is None:
         return None
@@ -41,7 +53,30 @@ def find_classification_event(
         raise EventIdConflictError(
             "El event_id ya fue utilizado con metadatos o imagen diferentes."
         )
-    return VisionPrediction.model_validate(event.prediction)
+    return _load_event_result(db, event, metadata)
+
+
+def _load_event_result(
+    db: Session,
+    event: EventoClasificacion,
+    metadata: ClassificationMetadata,
+) -> ClassificationEventResult:
+    prediction = VisionPrediction.model_validate(event.prediction)
+    if event.decision is None:
+        decision = decide_acceptance(
+            prediction,
+            weight_g=metadata.weight_g,
+            metal_detected=metadata.metal_detected,
+        )
+        event.decision = decision.model_dump(mode="json")
+        try:
+            db.commit()
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+    else:
+        decision = AcceptanceDecision.model_validate(event.decision)
+    return ClassificationEventResult(prediction=prediction, decision=decision)
 
 
 def persist_classification_event(
@@ -50,7 +85,8 @@ def persist_classification_event(
     metadata: ClassificationMetadata,
     image_bytes: bytes,
     prediction: VisionPrediction,
-) -> VisionPrediction:
+    decision: AcceptanceDecision,
+) -> ClassificationEventResult:
     fingerprint = _request_fingerprint(metadata, image_bytes)
     if (
         metadata.anonymous_session_id is not None
@@ -67,16 +103,17 @@ def persist_classification_event(
         request_sha256=fingerprint,
         model_version=prediction.model_version,
         prediction=prediction.model_dump(mode="json"),
+        decision=decision.model_dump(mode="json"),
     )
     db.add(event)
     try:
         db.commit()
-        return prediction
+        return ClassificationEventResult(prediction=prediction, decision=decision)
     except IntegrityError:
         db.rollback()
         existing = db.get(EventoClasificacion, metadata.event_id)
         if existing is not None and existing.request_sha256 == fingerprint:
-            return VisionPrediction.model_validate(existing.prediction)
+            return _load_event_result(db, existing, metadata)
         raise EventIdConflictError(
             "El event_id ya fue utilizado con metadatos o imagen diferentes."
         )

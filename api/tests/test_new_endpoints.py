@@ -239,7 +239,9 @@ def test_machine_history_is_admin_only():
                     "model_version": "fake-model",
                     "image_width": 20,
                     "image_height": 10,
-                    "detections": [],
+                    "class_id": 0,
+                    "class_name": "BOTELLA_PLASTICA",
+                    "confidence": 0.91,
                 },
             )
         )
@@ -258,3 +260,4 @@ def test_machine_history_is_admin_only():
     )
     assert allowed.status_code == 200
     assert allowed.json()[0]["event_id"] == str(event_id)
+    assert allowed.json()[0]["decision"] is None

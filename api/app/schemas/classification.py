@@ -1,8 +1,32 @@
 from datetime import datetime
 from decimal import Decimal
+from enum import Enum
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class DecisionStatus(str, Enum):
+    ACCEPTED = "ACCEPTED"
+    REJECTED = "REJECTED"
+    INCONCLUSIVE = "INCONCLUSIVE"
+
+
+class DecisionDestination(str, Enum):
+    BOTELLA_PLASTICA = "BOTELLA_PLASTICA"
+    LATA = "LATA"
+    REJECT_BIN = "REJECT_BIN"
+
+
+class DecisionReason(str, Enum):
+    ACCEPTED = "ACCEPTED"
+    CONFIDENCE_BELOW_MINIMUM = "CONFIDENCE_BELOW_MINIMUM"
+    UNKNOWN_CLASS = "UNKNOWN_CLASS"
+    WEIGHT_OUT_OF_RANGE = "WEIGHT_OUT_OF_RANGE"
+    CLASS_WEIGHT_MISMATCH = "CLASS_WEIGHT_MISMATCH"
+    MATERIAL_NOT_ACCEPTED = "MATERIAL_NOT_ACCEPTED"
+    INDUCTIVE_MISMATCH = "INDUCTIVE_MISMATCH"
+    INVALID_WEIGHT = "INVALID_WEIGHT"
 
 
 class ClassificationMetadata(BaseModel):
@@ -31,25 +55,26 @@ class ClassificationMetadata(BaseModel):
         return value
 
 
-class Detection(BaseModel):
-    model_config = ConfigDict(allow_inf_nan=False)
-
-    class_id: int = Field(ge=0)
-    class_name: str = Field(min_length=1, max_length=100)
-    confidence: float = Field(ge=0, le=1)
-    bbox_xyxy: tuple[float, float, float, float]
-
-
 class VisionPrediction(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     model_version: str = Field(min_length=1, max_length=100)
     image_width: int = Field(gt=0)
     image_height: int = Field(gt=0)
-    detections: list[Detection]
+    class_id: int = Field(ge=0)
+    class_name: str = Field(min_length=1, max_length=100)
+    confidence: float = Field(ge=0, le=1)
+
+
+class AcceptanceDecision(BaseModel):
+    status: DecisionStatus
+    reason_code: DecisionReason
+    destination: DecisionDestination
+    material: str | None
 
 
 class ClassificationInferenceResponse(BaseModel):
     event_id: UUID
     machine_id: str
     prediction: VisionPrediction
+    decision: AcceptanceDecision

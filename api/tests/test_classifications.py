@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 from io import BytesIO
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -15,8 +15,9 @@ from app.db.session import get_db
 from app.main import app
 from app.models.evento_clasificacion import EventoClasificacion
 from app.routers.classifications import get_vision_provider
-from app.schemas.classification import Detection, VisionPrediction
+from app.schemas.classification import VisionPrediction
 from app.services.classification_input import MAX_IMAGE_BYTES
+from app.vision.provider import VisionInferenceError
 
 
 client = TestClient(app)
@@ -68,14 +69,9 @@ class FakeVisionProvider:
             model_version="fake-test-model",
             image_width=20,
             image_height=10,
-            detections=[
-                Detection(
-                    class_id=0,
-                    class_name="BOTELLA_PLASTICA",
-                    confidence=0.93,
-                    bbox_xyxy=(1.0, 2.0, 18.0, 9.0),
-                )
-            ],
+            class_id=0,
+            class_name="BOTELLA_PLASTICA",
+            confidence=0.93,
         )
 
 
@@ -122,11 +118,43 @@ def test_classification_returns_prediction_from_injected_provider(monkeypatch) -
     assert result["event_id"] == metadata["event_id"]
     assert result["machine_id"] == "RVM-01"
     assert result["prediction"]["model_version"] == "fake-test-model"
-    assert result["prediction"]["detections"][0]["class_name"] == "BOTELLA_PLASTICA"
-    assert "accepted" not in result
+    assert result["prediction"]["class_name"] == "BOTELLA_PLASTICA"
+    assert result["prediction"]["class_id"] == 0
+    assert result["prediction"]["confidence"] == 0.93
+    assert result["decision"] == {
+        "status": "ACCEPTED",
+        "reason_code": "ACCEPTED",
+        "destination": "BOTELLA_PLASTICA",
+        "material": "BOTELLA_PLASTICA",
+    }
     assert "points" not in result
     with TestSessionLocal() as db:
+        event = db.get(EventoClasificacion, UUID(str(metadata["event_id"])))
+        assert event is not None
+        assert event.decision == result["decision"]
         assert db.scalar(select(func.count()).select_from(EventoClasificacion)) == 1
+
+
+def test_classification_returns_error_when_vision_inference_fails(monkeypatch) -> None:
+    set_open_development_auth(monkeypatch)
+
+    class FailedVisionProvider:
+        def predict(self, image_bytes: bytes) -> VisionPrediction:
+            raise VisionInferenceError("Falló la inferencia.")
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_vision_provider,
+        FailedVisionProvider,
+    )
+    response = client.post(
+        "/api/v1/classifications",
+        data={"metadata": json.dumps(create_metadata())},
+        files={"image": ("capture.png", create_png(), "image/png")},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "VISION_INFERENCE_FAILED"
 
 
 def test_classification_replays_same_event_without_repeating_inference(monkeypatch) -> None:
@@ -148,11 +176,86 @@ def test_classification_replays_same_event_without_repeating_inference(monkeypat
     }
 
     first = client.post("/api/v1/classifications", **request)
+    monkeypatch.setattr(
+        "app.services.classification_event_service.decide_acceptance",
+        lambda *args, **kwargs: pytest.fail("No debe recalcular una decisión persistida."),
+    )
     second = client.post("/api/v1/classifications", **request)
 
     assert first.status_code == second.status_code == 200
     assert first.json() == second.json()
     assert provider.calls == 1
+
+
+def test_classification_completes_legacy_event_without_persisted_decision(
+    monkeypatch,
+) -> None:
+    set_open_development_auth(monkeypatch)
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_vision_provider,
+        FakeVisionProvider,
+    )
+    metadata = create_metadata()
+    request = {
+        "data": {"metadata": json.dumps(metadata)},
+        "files": {"image": ("capture.png", create_png(), "image/png")},
+    }
+
+    first = client.post("/api/v1/classifications", **request)
+    with TestSessionLocal() as db:
+        event = db.get(EventoClasificacion, UUID(str(metadata["event_id"])))
+        assert event is not None
+        event.decision = None
+        db.commit()
+
+    replay = client.post("/api/v1/classifications", **request)
+
+    assert first.status_code == replay.status_code == 200
+    assert replay.json()["decision"] == first.json()["decision"]
+    with TestSessionLocal() as db:
+        event = db.get(EventoClasificacion, UUID(str(metadata["event_id"])))
+        assert event is not None
+        assert event.decision == replay.json()["decision"]
+
+
+def test_classification_rejects_lata_when_inductive_sensor_is_off(monkeypatch) -> None:
+    set_open_development_auth(monkeypatch)
+
+    class CanVisionProvider:
+        def predict(self, image_bytes: bytes) -> VisionPrediction:
+            return VisionPrediction(
+                model_version="fake-test-model",
+                image_width=20,
+                image_height=10,
+                class_id=2,
+                class_name="LATA",
+                confidence=0.93,
+            )
+
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_vision_provider,
+        CanVisionProvider,
+    )
+    metadata = create_metadata()
+    metadata["weight_g"] = 15
+    metadata["metal_detected"] = False
+
+    response = client.post(
+        "/api/v1/classifications",
+        data={"metadata": json.dumps(metadata)},
+        files={"image": ("capture.png", create_png(), "image/png")},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["decision"] == {
+        "status": "REJECTED",
+        "reason_code": "INDUCTIVE_MISMATCH",
+        "destination": "REJECT_BIN",
+        "material": "LATA",
+    }
+    assert "points" not in response.json()
 
 
 def test_classification_rejects_reuse_of_event_id_with_different_metadata(monkeypatch) -> None:
@@ -288,7 +391,7 @@ def test_classification_openapi_descriptions_are_in_spanish() -> None:
     ]["post"]
 
     assert operation["summary"] == "Clasificar una imagen enviada por una máquina"
-    assert "No determina aceptación ni asigna puntos." in operation["description"]
+    assert "No crea transacciones ni asigna puntos." in operation["description"]
     assert operation["responses"]["401"]["description"] == (
         "La clave de máquina falta o no es válida."
     )

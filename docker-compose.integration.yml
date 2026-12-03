@@ -13,7 +13,8 @@ services:
 
   api-integration-tests:
     build:
-      context: ./api
+      context: .
+      dockerfile: api/Dockerfile
     command:
       - sh
       - -c
@@ -22,6 +23,7 @@ services:
       DATABASE_URL: postgresql+psycopg://dump_iot_test:dump_iot_test@integration-db:5432/dump_iot_integration
       ALLOW_UNAUTHENTICATED_MACHINES: "true"
       MACHINE_API_KEY: ""
+      VISION_MODEL_PATH: /app/integration/models/best.pt
     depends_on:
       integration-db:
         condition: service_healthy

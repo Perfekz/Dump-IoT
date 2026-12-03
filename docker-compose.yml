@@ -17,13 +17,15 @@ services:
 
   api:
     build:
-      context: ./api
+      context: .
+      dockerfile: api/Dockerfile
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-dump_iot}:${POSTGRES_PASSWORD:-dump_iot}@db:5432/${POSTGRES_DB:-dump_iot}
       ALLOW_UNAUTHENTICATED_MACHINES: ${ALLOW_UNAUTHENTICATED_MACHINES:-false}
       MACHINE_API_KEY: ${MACHINE_API_KEY:-}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
       JWT_ACCESS_TOKEN_MINUTES: ${JWT_ACCESS_TOKEN_MINUTES:-30}
+      VISION_MODEL_PATH: ${VISION_MODEL_PATH:-/app/integration/models/best.pt}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:

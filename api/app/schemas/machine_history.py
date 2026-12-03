@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from app.schemas.classification import VisionPrediction
+from app.schemas.classification import AcceptanceDecision, VisionPrediction
 
 
 class MachineHistoryResponse(BaseModel):
@@ -19,4 +19,5 @@ class MachineHistoryResponse(BaseModel):
     id_transaccion: int | None
     model_version: str
     prediction: VisionPrediction
+    decision: AcceptanceDecision | None
     fecha_registro: datetime

@@ -13,7 +13,8 @@ independientes.
 - `docs/`: documentación y diagramas.
 - `docker-compose.yml`: servicios locales de PostgreSQL, API y web.
 - [Guía de trabajo para Persona A (backend y datos)](docs/backend-persona-a.md).
-- [Contrato inicial de entrada Fog](docs/fog-api-contract.md).
+- [Contrato de clasificación Fog](docs/fog-api-contract.md).
+- [Contrato de integración para firmware](docs/firmware-api-contract.md).
 
 ## Ejecución con Docker Compose
 
@@ -34,21 +35,26 @@ Rutas principales bajo `/api/v1`:
 - `POST /auth/register`, `POST /auth/token`: alta e inicio de sesión.
 - `GET/PATCH /users/me`, `GET /admin/users`: perfil y consulta administrativa.
 - `GET/POST /categories`, `PATCH /categories/{id}`: lectura y gestión admin.
-- `POST /anonymous-sessions`: crear sesión anónima para la máquina.
-- `POST /classifications`: recibir imagen y obtener inferencia; requiere clave
-  de máquina cuando está configurada. Sin pesos del modelo responde
-  `503 VISION_UNAVAILABLE`.
+- `POST /anonymous-sessions`: crear una sesión anónima independiente; aún no
+  implementa una sesión de usuario iniciada por QR ni reserva una máquina.
+- `POST /classifications`: recibe imagen y metadatos, devuelve inferencia y
+  decisión provisional; requiere clave de máquina cuando está configurada. El
+  modelo de `integration/models/best.pt` se carga al iniciar la API. Este
+  endpoint persiste el evento y la decisión, pero no crea transacciones ni
+  otorga puntos.
 - `GET /me/recycling-history`, `GET /admin/recycling-history`: historial propio
   o global con filtros.
 - `GET /prizes`, `GET/POST/PATCH /admin/prizes`: catálogo y gestión de premios.
 - `POST /me/redemptions/{id}`: canjear un premio y descontar puntos de forma
   atómica.
 - `GET /me/reward-history`, `GET /admin/reward-history`: historial de canjes.
-- `GET /admin/machine-history`: historial de inferencias, solo administrador.
+- `GET /admin/machine-history`: historial de inferencias y decisiones, solo
+  administrador.
 
 Los endpoints protegidos usan `Authorization: Bearer <token>`. El historial de
-máquina solo contiene eventos con inferencia completada; no almacena imágenes
-ni decisiones de aceptación.
+máquina solo contiene eventos con inferencia completada; no almacena imágenes.
+Los eventos previos a la migración de decisiones pueden mostrar
+`decision: null`.
 
 ## Preparar la aplicación móvil
 
@@ -117,8 +123,10 @@ propuestas en el diagrama ER: `usuarios`, `sesiones_anonimas`,
 `categorias_material`, `historial_reciclaje` y `detalle_transaccion`.
 La revisión `20261128_0002_rewards_and_machine_events` agrega premios,
 historial de canjes, eventos de clasificación idempotentes y la restricción del
-saldo de puntos.
+saldo de puntos. La revisión `20261203_0003_classification_decision` agrega la
+decisión de aceptación persistida a los eventos.
 
-Los límites de peso y los puntos de cada categoría deben configurarse después
-de las pruebas físicas; la migración deja esos valores pendientes sin inventar
-umbrales todavía.
+Los límites de peso y puntos guardados en las categorías deben configurarse
+después de las pruebas físicas. Los rangos del módulo de aceptación son valores
+provisionales separados; deben reconciliarse con las categorías antes de
+conectar una aceptación con una transacción de puntos.

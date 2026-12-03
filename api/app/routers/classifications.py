@@ -2,7 +2,7 @@ import hmac
 import os
 from json import JSONDecodeError
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -25,15 +25,23 @@ from app.services.classification_event_service import (
     find_classification_event,
     persist_classification_event,
 )
-from app.vision.provider import UnavailableVisionProvider, VisionUnavailableError
+from app.services.acceptance_service import decide_acceptance
+from app.vision.provider import (
+    UnavailableVisionProvider,
+    VisionInferenceError,
+    VisionUnavailableError,
+)
 from app.validation_errors import translate_validation_errors
 
 
 router = APIRouter(prefix="/classifications", tags=["clasificaciones"])
 
 
-def get_vision_provider() -> VisionProvider:
-    return UnavailableVisionProvider()
+def get_vision_provider(request: Request) -> VisionProvider:
+    provider = getattr(request.app.state, "vision_provider", None)
+    if provider is None:
+        return UnavailableVisionProvider()
+    return provider
 
 
 def verify_machine_access(
@@ -69,8 +77,8 @@ def verify_machine_access(
     response_model=ClassificationInferenceResponse,
     summary="Clasificar una imagen enviada por una máquina",
     description=(
-        "Valida los metadatos y la imagen, y devuelve únicamente la inferencia "
-        "visual. No determina aceptación ni asigna puntos."
+        "Valida los metadatos y la imagen, devuelve la inferencia visual y evalúa "
+        "la decisión de aceptación. No crea transacciones ni asigna puntos."
     ),
     responses={
         401: {"description": "La clave de máquina falta o no es válida."},
@@ -87,7 +95,7 @@ def verify_machine_access(
             "description": "El UUID del evento ya fue usado con datos distintos."
         },
         502: {
-            "description": "El proveedor de visión devolvió dimensiones distintas a las de la imagen."
+            "description": "La inferencia falló o el proveedor devolvió dimensiones distintas a las de la imagen."
         },
         500: {
             "description": "No fue posible persistir el resultado de clasificación."
@@ -137,7 +145,7 @@ async def classify_image(
         ) from exc
 
     try:
-        existing_prediction = find_classification_event(
+        existing_result = find_classification_event(
             db,
             event_id=parsed_metadata.event_id,
             metadata=parsed_metadata,
@@ -148,11 +156,20 @@ async def classify_image(
             status_code=409,
             detail={"code": "EVENT_ID_CONFLICT", "message": str(exc)},
         ) from exc
-    if existing_prediction is not None:
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "code": "PERSISTENCE_ERROR",
+                "message": "No fue posible recuperar el evento de clasificación.",
+            },
+        ) from exc
+    if existing_result is not None:
         return ClassificationInferenceResponse(
             event_id=parsed_metadata.event_id,
             machine_id=parsed_metadata.machine_id,
-            prediction=existing_prediction,
+            prediction=existing_result.prediction,
+            decision=existing_result.decision,
         )
 
     try:
@@ -164,6 +181,14 @@ async def classify_image(
         raise HTTPException(
             status_code=503,
             detail={"code": "VISION_UNAVAILABLE", "message": str(exc)},
+        ) from exc
+    except VisionInferenceError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "VISION_INFERENCE_FAILED",
+                "message": str(exc),
+            },
         ) from exc
 
     if prediction.image_width != validated_image.width or (
@@ -180,12 +205,19 @@ async def classify_image(
             },
         )
 
+    decision = decide_acceptance(
+        prediction,
+        weight_g=parsed_metadata.weight_g,
+        metal_detected=parsed_metadata.metal_detected,
+    )
+
     try:
-        prediction = persist_classification_event(
+        result = persist_classification_event(
             db,
             metadata=parsed_metadata,
             image_bytes=validated_image.content,
             prediction=prediction,
+            decision=decision,
         )
     except EventIdConflictError as exc:
         raise HTTPException(
@@ -209,5 +241,6 @@ async def classify_image(
     return ClassificationInferenceResponse(
         event_id=parsed_metadata.event_id,
         machine_id=parsed_metadata.machine_id,
-        prediction=prediction,
+        prediction=result.prediction,
+        decision=result.decision,
     )
