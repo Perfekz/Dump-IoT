@@ -12,16 +12,22 @@ independientes.
 - `mobile/`, `firmware/`, `hardware/`, `vision/`: componentes del producto.
 - `docs/`: documentación y diagramas.
 - `docker-compose.yml`: servicios locales de PostgreSQL, API y web.
+- [Guía paso a paso para ejecutar el panel y la app móvil](GUIA_EJECUCION_LOCAL.md).
 - [Guía de trabajo para Persona A (backend y datos)](docs/backend-persona-a.md).
 - [Contrato de clasificación Fog](docs/fog-api-contract.md).
 - [Contrato de integración para firmware](docs/firmware-api-contract.md).
 
 ## Ejecución con Docker Compose
 
-1. Copia `.env.example` a `.env` y ajusta los valores.
-2. Ejecuta `docker compose up --build`.
-3. API: <http://localhost:8000/health>
-4. Panel: <http://localhost:5173>
+1. Copia `.env.example` a `.env`, configura `JWT_SECRET_KEY` con al menos 32
+   caracteres y usa `VITE_API_URL=http://api:8000` para el panel en Docker.
+2. Ejecuta `docker compose up -d --build db api web-admin`.
+3. Aplica las migraciones con `docker compose exec api python -m alembic upgrade head`.
+4. Crea el administrador inicial con `docker compose exec api python -m app.bootstrap_admin`.
+5. API: <http://localhost:8000/health>. Panel: <http://localhost:5173>.
+
+Para todos los pasos, incluidos los de Expo Go y la conexión desde un teléfono,
+consulta la [guía local de ejecución](GUIA_EJECUCION_LOCAL.md).
 
 ## Endpoints del backend
 
@@ -58,8 +64,8 @@ Los eventos previos a la migración de decisiones pueden mostrar
 
 ## Preparar la aplicación móvil
 
-La aplicación móvil usa React Native con Expo. Se puede ejecutar localmente
-desde `mobile/` o mediante el contenedor de desarrollo.
+La aplicación móvil usa React Native con Expo SDK 58. Se puede ejecutar
+localmente desde `mobile/` o mediante el contenedor de desarrollo.
 
 ### Opción A: ejecución local
 
@@ -75,11 +81,13 @@ npm install
 npm start
 ```
 
-Para acceder a la API desde un dispositivo físico, configura en `.env` una
-dirección accesible desde ese dispositivo, no `localhost`. Por ejemplo:
+En la ejecución local, configura `EXPO_PUBLIC_API_URL` en `.env`. En un
+dispositivo físico usa la IP de la computadora en la red local (no
+`localhost`); en el emulador Android usa `10.0.2.2` para acceder al host. Por
+ejemplo, para un teléfono:
 
 ```dotenv
-MOBILE_API_URL=http://192.168.1.100:8000
+EXPO_PUBLIC_API_URL=http://192.168.1.100:8000
 REACT_NATIVE_PACKAGER_HOSTNAME=192.168.1.100
 ```
 

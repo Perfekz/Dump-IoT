@@ -73,16 +73,18 @@ pruebas; no se deben inventar valores de confianza o peso.
 
 ## Estado del frontend
 
-Hay estructuras de proyecto, pero no están construidos los flujos funcionales:
+Los flujos del frontend se implementan por etapas:
 
-- **Móvil (`mobile/`):** la pantalla principal actual es una bienvenida. Existe
-  una función básica para consultar `/health`, pero no el flujo de cuenta,
-  puntos, historiales, premios, canjes ni escaneo de QR.
+- **Móvil (`mobile/`):** permite iniciar sesión y registrarse como usuario
+  normal, consultar perfil, puntos, historiales, premios y realizar canjes.
+  Incluye lectura de QR, pero no inicia sesiones de máquina ni acredita puntos:
+  esas operaciones aún no están disponibles en la API.
 - **Panel administrativo (`web-admin/`):** la aplicación actual solo muestra
   el título del panel. Faltan inicio de sesión y pantallas para usuarios,
   categorías/puntos, premios y los historiales administrativos.
-- Falta conectar ambas aplicaciones con la API, manejar tokens y errores, y
-  validar el funcionamiento en dispositivos y navegadores reales.
+- Falta validar el funcionamiento de las aplicaciones en dispositivos y
+  navegadores reales. El flujo de sesión exclusiva de máquina sigue pendiente
+  del backend.
 
 ## Pendiente: sesión exclusiva de máquina iniciada por QR
 
@@ -139,8 +141,9 @@ La máquina debe aceptar operaciones únicamente para la sesión activa válida.
    atómica, estado, cierre y recuperación de sesiones abandonadas.
 3. **Integrar el proveedor Fog real:** conectar los pesos disponibles y probar
    la inferencia en el dispositivo Fog sin guardar imágenes en la base.
-4. **Construir el frontend móvil:** cuenta, escaneo QR, estado de máquina,
-   resultado por objeto, puntos acumulados, historiales, catálogo y canjes.
+4. **Completar el frontend móvil:** integrar el escaneo QR con el futuro estado
+   de máquina y el flujo de aceptación; la cuenta, puntos, historiales,
+   catálogo y canjes ya están conectados a los endpoints disponibles.
 5. **Construir el panel administrativo web:** acceso de administrador,
    usuarios, categorías y puntos, premios, historial de reciclaje, canjes e
    historial de máquina.
