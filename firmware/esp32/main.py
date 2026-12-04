@@ -5,7 +5,9 @@ import ujson
 import utime
 import urandom
 import gc
-import camera
+import jpeg
+import machine
+from camera import Camera, FrameSize, PixelFormat, GrabMode
 from machine import Pin, PWM
 from firmware_config import (
     WIFI_SSID,
@@ -43,7 +45,7 @@ PIN_SERVO_2 = 41       # Servo 2: lata / botella
 # 3. CALIBRACIÓN DE SENSORES Y ACTUADORES
 # ==============================================================================
 # Factor obtenido con calibrar_hx711.py
-FACTOR_HX711 = 200.0
+FACTOR_HX711 = 55.47
  
 # Umbrales físicos locales para detectar presencia en la cámara
 PESO_DETECTAR_G = 5.0      # Mínimo para considerar que hay un objeto en la cabina
@@ -191,34 +193,58 @@ def ejecutar_accion_fisica(decision):
 # ==============================================================================
 # 6. CÁMARA OV3660 (ESP32-S3-CAM)
 # ==============================================================================
+# El JPEG por hardware del OV3660 no funciona con este firmware: se captura en
+# RGB565 y se codifica a JPEG por software.
+CAM_TAMANO = FrameSize.VGA
+CAM_ANCHO, CAM_ALTO = 640, 480
+CAM_CALIDAD_JPEG = 85      # 0-100, mayor = mejor imagen pero más lento
+ 
+cam = None
+encoder = None
+ 
 def iniciar_camara():
-    try:
-        camera.deinit()
-    except Exception:
-        pass
+    global cam, encoder
+    if cam is not None:
+        try:
+            cam.deinit()
+        except Exception:
+            pass
+        cam = None
     # Pines estándar ESP32-S3-CAM (OV3660 / OV2640)
-    ok = camera.init(
-        0,
-        d0=11, d1=9, d2=8, d3=10, d4=12, d5=18, d6=17, d7=16,
-        format=camera.JPEG,
-        framesize=camera.FRAME_VGA,  # 640x480
-        xclk_freq=camera.XCLK_20MHz,
-        href=7, vsync=6, reset=-1, pwdn=-1,
-        sioc=5, siod=4, xclk=15, pclk=13,
-        fb_location=camera.PSRAM,
+    cam = Camera(
+        data_pins=[11, 9, 8, 10, 12, 18, 17, 16],  # d0..d7
+        vsync_pin=6,
+        href_pin=7,
+        sda_pin=4,
+        scl_pin=5,
+        pclk_pin=13,
+        xclk_pin=15,
+        xclk_freq=10000000,  # 10 MHz: a 20 MHz llegaban cuadros VGA incompletos
+        powerdown_pin=-1,
+        reset_pin=-1,
+        pixel_format=PixelFormat.RGB565,
+        frame_size=CAM_TAMANO,
+        fb_count=2,
+        grab_mode=GrabMode.LATEST,
     )
-    if not ok:
-        raise RuntimeError("No se pudo inicializar la cámara OV3660")
-    camera.quality(12)  # Buena calidad JPEG (< 8 MiB límite API)
+    encoder = jpeg.Encoder(
+        width=CAM_ANCHO, height=CAM_ALTO,
+        pixel_format="RGB565_BE", quality=CAM_CALIDAD_JPEG,
+    )
  
 def capturar_jpeg():
+    gc.collect()
     # Descartar 2 frames viejos del buffer antes de capturar el actual
     for _ in range(2):
-        _ = camera.capture()
+        cam.capture()
         utime.sleep_ms(40)
-    buf = camera.capture()
-    if not buf or len(buf) < 100:
-        raise RuntimeError("Captura JPEG vacía o inválida")
+    crudo = cam.capture()
+    if not crudo or len(crudo) != CAM_ANCHO * CAM_ALTO * 2:
+        raise RuntimeError("Captura RGB565 vacía o incompleta")
+    # Copia propia para que la imagen no cambie durante los reintentos HTTP
+    buf = bytes(encoder.encode(crudo))
+    if len(buf) < 100:
+        raise RuntimeError("Codificación JPEG inválida")
     return buf
  
 # ==============================================================================
@@ -226,7 +252,11 @@ def capturar_jpeg():
 # ==============================================================================
 def conectar_wifi():
     wlan = network.WLAN(network.STA_IF)
+    # Reinicia la interfaz para evitar "Wifi Internal State Error"
+    wlan.active(False)
+    utime.sleep_ms(500)
     wlan.active(True)
+    utime.sleep_ms(1000)
     if not wlan.isconnected():
         print("[WIFI] Conectando a", WIFI_SSID, "...")
         wlan.connect(WIFI_SSID, WIFI_PASSWORD)
@@ -307,7 +337,10 @@ def http_request(method, path, headers=None, body_chunks=None, timeout=15):
     sock = socket.socket()
     sock.settimeout(timeout)
     try:
-        sock.connect(addr)
+        try:
+            sock.connect(addr)
+        except OSError as e:
+            raise OSError("No hay conexión con la API en {}:{} ({})".format(host, port, e))
         if use_ssl:
             sock = ssl.wrap_socket(sock, server_hostname=host)
  
@@ -688,6 +721,7 @@ def esperar_cabina_vacia(balanza, machine_session_id=None):
 # 10. BUCLE PRINCIPAL DE OPERACIÓN
 # ==============================================================================
 def main():
+    machine.freq(240000000)
     detener_servos()
     print("=== INICIANDO DUMP-IOT FIRMWARE ({}) ===".format(MACHINE_ID))
  
@@ -701,6 +735,7 @@ def main():
     print("[CAM] Cámara inicializada.")
  
     conectar_wifi()
+    print("[API] Servidor configurado:", FOG_BASE_URL)
     if not sincronizar_hora():
         detener_servos()
         raise RuntimeError("No se inicia la máquina sin una hora UTC sincronizada")
