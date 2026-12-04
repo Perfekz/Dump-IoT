@@ -17,6 +17,7 @@ independientes.
 - [Guía de trabajo para Persona A (backend y datos)](docs/backend-persona-a.md).
 - [Contrato de clasificación Fog](docs/fog-api-contract.md).
 - [Contrato de integración para firmware](docs/firmware-api-contract.md).
+- [Detección de cabina vacía con cámara](docs/cabin-detection.md).
 
 ## Ejecución con Docker Compose
 
@@ -49,9 +50,11 @@ Rutas principales bajo `/api/v1`:
   `POST /machine-sessions/{id}/finish`: sesión QR autenticada; al finalizar,
   requiere cámara vacía reciente y sin revisiones pendientes; las
   clasificaciones aceptadas generan puntos según la categoría.
-- `GET /machines/{machine_id}/session-state` y
-  `POST /machines/{machine_id}/chamber-state`: consulta y reporte autenticado
-  del estado `EMPTY`/`OCCUPIED` del ESP32.
+- `GET /machines/{machine_id}/session-state`,
+  `POST /machines/{machine_id}/chamber-image` y
+  `POST /machines/{machine_id}/chamber-state`: consulta del estado y reporte
+  autenticado del ESP32. `EMPTY` se confirma con una foto que la API compara
+  con las referencias de cabina vacía; `OCCUPIED` puede reportarse por JSON.
 - `POST /classifications/pending` y las rutas
   `/machine-sessions/current/pending-object`: revisión temporal de capturas
   durante una sesión QR activa.

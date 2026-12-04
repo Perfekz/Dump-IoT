@@ -456,6 +456,7 @@ def test_classification_rejects_content_type_that_does_not_match_image(monkeypat
 
 
 def test_pending_review_sends_confirmed_result_to_machine(monkeypatch) -> None:
+    monkeypatch.setenv("CHAMBER_EMPTY_REQUIRES_CAMERA", "false")
     set_open_development_auth(monkeypatch)
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
 

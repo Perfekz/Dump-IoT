@@ -23,14 +23,17 @@ final de la máquina.
 - El ESP32 puede consultar si la máquina tiene una sesión activa y reportar si
   la cámara está vacía u ocupada. La app muestra la opción de continuar o
   finalizar solo cuando recibe un reporte reciente de cámara vacía.
-- Para esta primera integración, `EMPTY` significa que la cámara confirma que
-  no queda ningún objeto y que el mecanismo está en estado seguro para recibir
-  otro. La API no analiza las imágenes de estado; recibe el resultado calculado
-  por el ESP32.
-- En el firmware actual, la detección de presencia todavía depende del HX711 y
-  del umbral de peso. El módulo de comparación visual anunciado por Erick aún
-  no está integrado; por tanto, un reporte `EMPTY` de esta versión no demuestra
-  que se haya comprobado la imagen de la cámara.
+- `EMPTY` significa que la balanza **y** la cámara confirman que no queda
+  ningún objeto y que el mecanismo está en estado seguro para recibir otro. La
+  API compara la foto con las referencias de cabina vacía (módulo de Erick,
+  ver [cabin-detection.md](cabin-detection.md)) y registra el estado.
+- Por defecto (`CHAMBER_EMPTY_REQUIRES_CAMERA=true`), `EMPTY` solo se acepta
+  desde `POST /machines/{machine_id}/chamber-image`; el reporte JSON de
+  `EMPTY` responde `409 CAMERA_CONFIRMATION_REQUIRED`.
+- Los umbrales de la cámara aún no están calibrados con fotos reales: con las
+  referencias actuales casi cualquier foto nueva se marca ocupada. Ver la
+  sección 6 de [cabin-detection.md](cabin-detection.md) antes de la prueba
+  física.
 - La imagen del flujo pendiente se mantiene en memoria del API por un máximo
   de diez minutos para permitir la confirmación; no es almacenamiento durable
   y se pierde si el API reinicia.
@@ -70,8 +73,10 @@ inventada.
    `X-Machine-Key`. Para el flujo QR, si `estado_sesion` es `IDLE`, esperar sin
    iniciar un ciclo. Si es `ACTIVE`, conservar `id_sesion_maquina` para enviar
    capturas. El flujo clásico sin QR sigue siendo independiente.
-2. Detectar localmente la presencia de un objeto en la cabina. Si no hay objeto,
-   reportar `EMPTY` cuando el mecanismo esté seguro y esperar; no clasificar.
+2. Detectar localmente la presencia de un objeto en la cabina con la balanza.
+   Si lee vacío, enviar una foto a `chamber-image` con `sensor_ocupado=false`
+   y esperar; no clasificar. Si la API responde `OCCUPIED` (la cámara ve algo
+   que la balanza no), no clasificar y repetir la foto cada 2 s.
 3. Obtener una lectura de peso en gramos, el estado inductivo y una captura del
    mismo objeto.
 4. Crear un UUID nuevo para ese objeto y conservar juntos el UUID, los
@@ -89,9 +94,9 @@ inventada.
    debe usar el mismo UUID, los mismos valores de metadatos y exactamente los
    mismos bytes de imagen. El tiempo de espera, el número de reintentos y la
    acción física de contingencia todavía deben acordarse con el equipo.
-9. Después de completar la decisión y el movimiento físico, reportar el estado
-   de la cámara. No reportar `EMPTY` antes de que el objeto haya salido y el
-   mecanismo esté listo.
+9. Después de completar la decisión y el movimiento físico, esperar a que la
+   balanza lea vacío y confirmar con fotos en `chamber-image` hasta que la API
+   registre `EMPTY`. Si no ocurre en 120 s, detenerse en estado seguro.
 
 No enviar una captura de nuevo como si fuera el mismo evento después de tomar
 otra foto o cambiar las lecturas. Eso es un evento distinto y requiere un UUID
@@ -177,9 +182,8 @@ El encabezado HTTP debe usar el mismo valor:
 
 ## Estado de disponibilidad de la máquina
 
-El ESP32 es la fuente del estado físico. Puede comparar una imagen localmente
-para determinar si la cámara está vacía; la imagen de inspección no se envía a
-la API en esta versión. Los estados permitidos son:
+El ESP32 lee los sensores y toma las fotos; la API decide si la foto muestra la
+cabina vacía y combina ese resultado con la balanza. Los estados son:
 
 - `OCCUPIED`: hay un objeto en la cámara o el ciclo todavía no terminó.
 - `OCCUPIED` no significa que el recipiente final de reciclaje esté lleno; ese
@@ -215,7 +219,28 @@ El firmware consulta el estado de sesión cada tres segundos mientras espera y
 vuelve a consultarlo antes de iniciar un ciclo físico. Las lecturas locales del
 sensor entre consultas no deben generar GET adicionales.
 
-Para reportar un cambio o mantener vigente el estado, enviar:
+Para confirmar que la cabina está vacía (y mantener vigente ese estado), el
+firmware envía una foto:
+
+```text
+POST {FOG_BASE_URL}/api/v1/machines/{machine_id}/chamber-image
+Content-Type: multipart/form-data; boundary={boundary}
+X-Machine-Key: {clave de máquina}
+```
+
+| Parte | Contenido |
+|---|---|
+| `sensor_ocupado` | `true`/`false` según la balanza. |
+| `image` | Foto JPEG de la cabina (`filename="cabina.jpg"`). |
+
+La API registra `EMPTY` solo si la cámara ve la cabina vacía y
+`sensor_ocupado` es `false`; en cualquier otro caso registra `OCCUPIED`. La
+respuesta incluye `estado_camara` (registrado) y `deteccion_camara` con el
+porcentaje de cambio, el umbral y la referencia más parecida. La foto no se
+guarda salvo que la API tenga `CABIN_CAPTURE_DIR` configurado para calibrar.
+
+Para mantener `OCCUPIED` mientras hay un objeto en la balanza no hace falta
+foto:
 
 ```text
 POST {FOG_BASE_URL}/api/v1/machines/{machine_id}/chamber-state
@@ -224,15 +249,18 @@ X-Machine-Key: {clave de máquina}
 ```
 
 ```json
-{"estado_camara":"EMPTY"}
+{"estado_camara":"OCCUPIED"}
 ```
 
-También se admite `{"estado_camara":"OCCUPIED"}`. La respuesta incluye el ID de
-sesión activa y la marca de tiempo asignada por el servidor. Si no hay sesión
-activa, la API responde `409 MACHINE_SESSION_NOT_ACTIVE`.
+`{"estado_camara":"EMPTY"}` por esta ruta solo se acepta si la API tiene
+`CHAMBER_EMPTY_REQUIRES_CAMERA=false` (pruebas sin cámara; en el firmware,
+`USAR_CAMARA_PARA_VACIO = False`). Si no hay sesión activa, ambas rutas
+responden `409 MACHINE_SESSION_NOT_ACTIVE`.
 
-Como valor inicial para integración, el firmware debe enviar el estado cuando
-cambie y repetirlo cada **5 segundos** mientras la sesión permanezca activa.
+Como valor inicial para integración, el firmware envía el estado cuando cambie
+y lo repite cada **5 segundos** mientras la sesión permanezca activa (con foto
+si la balanza lee vacío). Si la cámara responde `OCCUPIED` con la balanza
+vacía, vuelve a fotografiar cada **2 segundos**.
 La API y la app consideran utilizable `EMPTY` solo durante **15 segundos**
 desde el último reporte; después la app vuelve a esperar. Estos intervalos son
 parámetros provisionales para acordar y probar con Erick y el equipo de
@@ -241,8 +269,8 @@ firmware. La marca de tiempo la genera el servidor, no el reloj del ESP32.
 La app consulta su sesión cada dos segundos. Cuando observa un `EMPTY` reciente
 y no hay una revisión humana pendiente, presenta una pantalla completa con
 **Insertar siguiente objeto** y **Finalizar sesión y calcular puntos**. El
-primer botón solo cierra el aviso: el ESP32 detecta la inserción mediante sus
-propios sensores/cámara. Al reportar `OCCUPIED`, la app espera; al volver a
+primer botón solo cierra el aviso: el ESP32 detecta la inserción con la
+balanza. Al reportar `OCCUPIED`, la app espera; al volver a
 `EMPTY`, muestra el aviso de nuevo. El cierre de sesión desde la app se rechaza
 con `409 MACHINE_NOT_READY` si el último estado no es `EMPTY` reciente. El
 servidor también rechaza el cierre con `409 PENDING_OBJECT_REVIEW_REQUIRED`
@@ -335,6 +363,8 @@ El cuerpo de error usa `detail.code` y `detail.message`; algunas respuestas
 | `503 VISION_UNAVAILABLE` | El proveedor Fog no está disponible. |
 | `503 MACHINE_AUTH_NOT_CONFIGURED` | La API no tiene autenticación de máquina configurada. |
 | `409 MACHINE_SESSION_NOT_ACTIVE` | No hay una sesión QR activa para reportar el estado de cámara. |
+| `409 CAMERA_CONFIRMATION_REQUIRED` | Se envió `EMPTY` por JSON; confirmar con foto en `chamber-image`. |
+| `503 CABIN_DETECTION_UNAVAILABLE` | La API no tiene referencias de cabina vacía; no se puede confirmar `EMPTY`. |
 | `409 MACHINE_NOT_READY` | El último estado no confirma cámara vacía reciente; no finalizar desde la app ni aceptar el siguiente objeto. |
 | `409 PENDING_OBJECT_REVIEW_REQUIRED` | Hay una captura pendiente de confirmación; no finalizar hasta completar o dejar expirar la revisión. |
 | `500 PERSISTENCE_ERROR` | No se pudo recuperar o guardar el evento; un reintento debe conservar el mismo UUID y cuerpo. |
@@ -430,6 +460,7 @@ clásica `POST /api/v1/classifications` sigue sin acreditar puntos.
    actuadores, incluidos los estados físicos de error y la pérdida de conexión.
 5. Probar en la máquina los casos aceptados, rechazados, inconclusos, errores
    HTTP y reintentos idempotentes.
-6. Confirmar con Erick que la comparación de imagen distingue `EMPTY` de
-   `OCCUPIED`, y ajustar la frecuencia de reporte y el límite de frescura de
-   quince segundos con mediciones reales.
+6. Calibrar la cámara: reemplazar las referencias por fotos crudas del ESP32 y
+   ajustar el umbral con objetos reales (procedimiento en
+   [cabin-detection.md](cabin-detection.md)). Ajustar también la frecuencia de
+   reporte y el límite de frescura de quince segundos con mediciones reales.

@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
@@ -30,6 +31,17 @@ class UserHasActiveMachineSessionError(ValueError):
 
 class MachineNotReadyError(ValueError):
     pass
+
+
+def chamber_empty_requires_camera() -> bool:
+    """Si es verdadero, solo la cámara puede confirmar una cabina vacía.
+
+    Con el valor por defecto, ``EMPTY`` se acepta únicamente desde
+    ``POST /machines/{machine_id}/chamber-image``. Poner
+    ``CHAMBER_EMPTY_REQUIRES_CAMERA=false`` restaura el reporte JSON de
+    ``EMPTY`` (solo para pruebas sin cámara).
+    """
+    return os.getenv("CHAMBER_EMPTY_REQUIRES_CAMERA", "true").strip().lower() != "false"
 
 
 def _expire_active_sessions(db: Session, now: datetime) -> None:

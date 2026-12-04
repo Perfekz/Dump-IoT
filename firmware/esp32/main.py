@@ -22,6 +22,13 @@ from firmware_config import (
 # True  -> Flujo QR completo (session-state, chamber-state, /classifications/pending + revisión en app)
 # False -> Flujo clásico inmediato (/classifications sin sesión QR)
 USE_QR_SESSION = True
+
+# Confirmación de cabina vacía:
+# True  -> balanza + foto analizada por la API (POST chamber-image). Requerido
+#          con la configuración por defecto de la API.
+# False -> solo balanza (POST chamber-state EMPTY). Solo para pruebas sin
+#          cámara calibrada; la API debe tener CHAMBER_EMPTY_REQUIRES_CAMERA=false.
+USAR_CAMARA_PARA_VACIO = True
  
 # ==============================================================================
 # 2. PINES DEL HARDWARE (Según esquema Dumpy+ conexiones.html)
@@ -56,6 +63,7 @@ POLL_SESSION_S = 3          # Consulta periódica; además se revalida antes de 
 POLL_PENDING_S = 2          # Espera entre consultas mientras usuario confirma en app
 TIMEOUT_PENDING_S = 600     # 10 minutos máximo de espera de revisión humana
 TIMEOUT_CABINA_VACIA_S = 120
+INTERVALO_VERIFICACION_CAMARA_S = 2  # Reintento de foto si la cámara aún ve algo
 MAX_REINTENTOS_HTTP = 3
  
 # ==============================================================================
@@ -376,7 +384,7 @@ def api_get_session_state():
     return data
  
 def api_post_chamber_state(estado_camara):
-    # estado_camara debe ser "EMPTY" o "OCCUPIED"
+    # Solo se usa para "OCCUPIED". "EMPTY" exige foto: ver api_verificar_cabina_con_camara().
     payload = ujson.dumps({"estado_camara": estado_camara})
     code, data = http_request(
         "POST",
@@ -400,6 +408,69 @@ def api_get_active_session_id():
         raise RuntimeError("session-state ACTIVE sin id_sesion_maquina")
     return session_id
  
+def api_verificar_cabina_con_camara(sensor_ocupado):
+    """
+    Envía una foto de la cabina a POST /machines/{id}/chamber-image junto con
+    la lectura de la balanza. La API la compara con las referencias de cabina
+    vacía y registra EMPTY solo si cámara y balanza coinciden; si no, OCCUPIED.
+    Devuelve la respuesta (con estado_camara y deteccion_camara) o None si la
+    sesión ya no está activa.
+    """
+    image_bytes = capturar_jpeg()
+    boundary = "----DumpIoTCabina{}".format(urandom.getrandbits(32))
+    chunks = [
+        "--{}\r\n"
+        'Content-Disposition: form-data; name="sensor_ocupado"\r\n\r\n'
+        "{}\r\n".format(boundary, "true" if sensor_ocupado else "false"),
+        "--{}\r\n"
+        'Content-Disposition: form-data; name="image"; filename="cabina.jpg"\r\n'
+        "Content-Type: image/jpeg\r\n\r\n".format(boundary),
+        image_bytes,
+        "\r\n--{}--\r\n".format(boundary),
+    ]
+    try:
+        code, data = http_request(
+            "POST",
+            "/api/v1/machines/{}/chamber-image".format(MACHINE_ID),
+            headers={"Content-Type": "multipart/form-data; boundary={}".format(boundary)},
+            body_chunks=chunks,
+            timeout=20,
+        )
+    finally:
+        image_bytes = None
+        chunks = None
+        gc.collect()
+
+    if code == 409 and _codigo_error(data) == "MACHINE_SESSION_NOT_ACTIVE":
+        return None
+    if code != 200:
+        raise RuntimeError("Error chamber-image HTTP {}: {}".format(code, data))
+    deteccion = data.get("deteccion_camara") or {}
+    print("[CAM] Cabina: estado={} | cámara={} ({}% / umbral {}%) | balanza ocupada={}".format(
+        data.get("estado_camara"),
+        deteccion.get("estado"),
+        deteccion.get("porcentaje_cambio"),
+        deteccion.get("umbral_porcentaje"),
+        sensor_ocupado,
+    ))
+    return data
+
+def reportar_cabina_vacia():
+    """
+    Reporta que la balanza lee vacío. Devuelve la respuesta de la API (cuyo
+    estado_camara puede seguir siendo OCCUPIED si la cámara ve algo) o None si
+    la sesión ya no está activa.
+    """
+    if USAR_CAMARA_PARA_VACIO:
+        return api_verificar_cabina_con_camara(sensor_ocupado=False)
+    return api_post_chamber_state("EMPTY")
+
+def _codigo_error(data):
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if isinstance(detail, dict):
+        return detail.get("code")
+    return None
+
 def build_multipart_chunks(boundary, metadata_json_str, image_bytes, machine_session_id=None):
     chunks = []
     if machine_session_id:
@@ -545,13 +616,25 @@ class ErrorEstadoSeguro(Exception):
     pass
  
 def esperar_cabina_vacia(balanza, machine_session_id=None):
+    """
+    Espera a que la cabina quede vacía. Con sesión QR, la balanza debe leer
+    vacío y además la cámara debe confirmarlo en la API (chamber-image); la API
+    queda con EMPTY registrado al volver. Con USAR_CAMARA_PARA_VACIO=False se
+    reporta EMPTY solo con la balanza. Sin sesión (flujo clásico) solo se
+    usa la balanza, porque la API no acepta estados sin sesión activa.
+    Devuelve True si la API registró EMPTY y False si la sesión terminó o no
+    había sesión (solo se usó la balanza).
+    """
     inicio_ms = utime.ticks_ms()
     ultimo_heartbeat_ms = inicio_ms
+    siguiente_foto_ms = inicio_ms
+    aviso_camara_mostrado = False
     if machine_session_id:
         try:
             respuesta = api_post_chamber_state("OCCUPIED")
             if respuesta is None:
                 print("[API] La sesión terminó antes del heartbeat OCCUPIED.")
+                machine_session_id = None
         except Exception as e:
             print("[API] No se pudo enviar heartbeat OCCUPIED:", e)
 
@@ -560,10 +643,32 @@ def esperar_cabina_vacia(balanza, machine_session_id=None):
             peso = balanza.leer_gramos(5)
         except Exception as e:
             raise ErrorEstadoSeguro("Falló el HX711 al verificar la cabina: {}".format(e))
-        if peso < PESO_DETECTAR_G:
-            return
 
         ahora_ms = utime.ticks_ms()
+        if peso < PESO_DETECTAR_G:
+            if not machine_session_id:
+                return False
+            if utime.ticks_diff(ahora_ms, siguiente_foto_ms) >= 0:
+                siguiente_foto_ms = utime.ticks_add(
+                    ahora_ms, INTERVALO_VERIFICACION_CAMARA_S * 1000
+                )
+                try:
+                    respuesta = reportar_cabina_vacia()
+                    if respuesta is None:
+                        print("[API] La sesión terminó; se verifica solo con la balanza.")
+                        machine_session_id = None
+                        continue
+                    if respuesta.get("estado_camara") == "EMPTY":
+                        return True
+                    if not aviso_camara_mostrado:
+                        print("[CAM] La balanza lee vacío pero la cámara aún ve algo en la cabina.")
+                        aviso_camara_mostrado = True
+                    # La foto ya registró OCCUPIED y sirve como heartbeat.
+                    ultimo_heartbeat_ms = ahora_ms
+                except Exception as e:
+                    # Nunca asumir vacío si la cámara o la API fallan.
+                    print("[CAM] No se pudo verificar la cabina con la cámara:", e)
+
         if utime.ticks_diff(ahora_ms, inicio_ms) >= TIMEOUT_CABINA_VACIA_S * 1000:
             raise ErrorEstadoSeguro(
                 "La cabina no quedó vacía dentro de {} segundos".format(TIMEOUT_CABINA_VACIA_S)
@@ -573,6 +678,7 @@ def esperar_cabina_vacia(balanza, machine_session_id=None):
                 respuesta = api_post_chamber_state("OCCUPIED")
                 if respuesta is None:
                     print("[API] La sesión terminó antes del heartbeat OCCUPIED.")
+                    machine_session_id = None
             except Exception as e:
                 print("[API] No se pudo enviar heartbeat OCCUPIED:", e)
             ultimo_heartbeat_ms = ahora_ms
@@ -606,6 +712,7 @@ def main():
     sesion_activa = not USE_QR_SESSION
     siguiente_consulta_sesion_ms = utime.ticks_ms()
     ultimo_heartbeat_camara_ms = 0
+    siguiente_foto_cabina_ms = utime.ticks_ms()
     estado_camara_actual = "UNKNOWN"
  
     while True:
@@ -637,20 +744,33 @@ def main():
             ocupada, peso_g = leer_estado_objeto(balanza)
             if not ocupada:
                 if USE_QR_SESSION:
+                    # La balanza lee vacío: la cámara confirma (o no) con una foto.
+                    # La foto también actúa como heartbeat del estado.
                     ahora_ms = utime.ticks_ms()
-                    heartbeat_vencido = (
-                        utime.ticks_diff(ahora_ms, ultimo_heartbeat_camara_ms)
-                        >= INTERVALO_HEARTBEAT_S * 1000
-                    )
-                    if estado_camara_actual != "EMPTY" or heartbeat_vencido:
-                        respuesta = api_post_chamber_state("EMPTY")
+                    if estado_camara_actual == "EMPTY":
+                        foto_vencida = (
+                            utime.ticks_diff(ahora_ms, ultimo_heartbeat_camara_ms)
+                            >= INTERVALO_HEARTBEAT_S * 1000
+                        )
+                    else:
+                        foto_vencida = utime.ticks_diff(ahora_ms, siguiente_foto_cabina_ms) >= 0
+                    if foto_vencida:
+                        siguiente_foto_cabina_ms = utime.ticks_add(
+                            ahora_ms, INTERVALO_VERIFICACION_CAMARA_S * 1000
+                        )
+                        respuesta = reportar_cabina_vacia()
                         if respuesta is None:
                             session_id = None
                             sesion_activa = False
                             siguiente_consulta_sesion_ms = utime.ticks_ms()
                             estado_camara_actual = "UNKNOWN"
                             continue
-                        estado_camara_actual = "EMPTY"
+                        nuevo_estado = respuesta.get("estado_camara")
+                        if nuevo_estado == "OCCUPIED" and estado_camara_actual != "OCCUPIED":
+                            # Objeto bajo el umbral de peso o cambio de iluminación.
+                            # No se clasifica: solo se bloquea EMPTY hasta revisar.
+                            print("[CAM] La cámara ve algo que la balanza no detecta; revisar la cabina.")
+                        estado_camara_actual = nuevo_estado
                         ultimo_heartbeat_camara_ms = ahora_ms
                 utime.sleep_ms(200)
                 continue
@@ -751,21 +871,23 @@ def main():
                 print("[CONTINGENCIA] Sin decisión confirmada. Mecanismo en reposo seguro.")
                 detener_servos()
  
-            # 8. Confirmar físicamente que la cabina quedó vacía antes de reportar EMPTY
-            print("[CICLO] Verificando que la cabina esté vacía...")
-            esperar_cabina_vacia(balanza, session_id if USE_QR_SESSION else None)
-            utime.sleep_ms(400)
- 
-            if USE_QR_SESSION and session_id:
-                respuesta = api_post_chamber_state("EMPTY")
-                if respuesta is None:
+            # 8. Confirmar con balanza + cámara que la cabina quedó vacía.
+            #    La API registra EMPTY al aceptar la foto; no hay reporte JSON de EMPTY.
+            print("[CICLO] Verificando que la cabina esté vacía (balanza + cámara)...")
+            confirmada_por_camara = esperar_cabina_vacia(
+                balanza, session_id if USE_QR_SESSION else None
+            )
+            if USE_QR_SESSION:
+                if confirmada_por_camara:
+                    estado_camara_actual = "EMPTY"
+                    ultimo_heartbeat_camara_ms = utime.ticks_ms()
+                else:
+                    # La sesión terminó durante la espera.
                     session_id = None
                     sesion_activa = False
                     siguiente_consulta_sesion_ms = utime.ticks_ms()
                     estado_camara_actual = "UNKNOWN"
-                    continue
-                estado_camara_actual = "EMPTY"
-                ultimo_heartbeat_camara_ms = utime.ticks_ms()
+            utime.sleep_ms(400)
  
             print("[CICLO] Ciclo finalizado. Listo para siguiente objeto.\n")
  

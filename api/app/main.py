@@ -21,6 +21,7 @@ from app.routers.sessions import router as sessions_router
 from app.routers.users import router as users_router
 from app.services.pending_classification_service import pending_classification_store
 from app.validation_errors import translate_validation_errors
+from app.vision.cabin import build_cabin_detector_from_env
 from app.vision.provider import (
     UltralyticsVisionProvider,
     UnavailableVisionProvider,
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.vision_provider = UltralyticsVisionProvider(Path(model_path))
     else:
         app.state.vision_provider = UnavailableVisionProvider()
+    app.state.cabin_detector = build_cabin_detector_from_env()
 
     async def purge_expired_pending_objects() -> None:
         while True:

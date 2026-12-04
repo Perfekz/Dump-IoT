@@ -69,6 +69,7 @@ def teardown_function() -> None:
 
 
 def test_machine_session_reserves_exclusively_and_owner_can_finish(monkeypatch) -> None:
+    monkeypatch.setenv("CHAMBER_EMPTY_REQUIRES_CAMERA", "false")
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
     monkeypatch.setenv("ALLOW_UNAUTHENTICATED_MACHINES", "true")
     monkeypatch.delenv("MACHINE_API_KEY", raising=False)

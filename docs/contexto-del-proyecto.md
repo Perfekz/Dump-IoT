@@ -11,8 +11,8 @@ mediciones, clasifica el material con un modelo de visión y evalúa si el objet
 puede aceptarse. Incluye una API FastAPI, una base PostgreSQL, un panel web de
 administración y una app móvil para usuarios.
 
-El proyecto todavía no contiene firmware ejecutable para ESP32. La integración
-esperada está descrita en
+El firmware MicroPython para ESP32-S3 está en `firmware/esp32/`; todavía no se
+ha validado en la máquina completa. La integración está descrita en
 [firmware-api-contract.md](firmware-api-contract.md). El sistema no debe
 tratarse como una máquina de producción: los rangos de aceptación y la
 precisión del modelo requieren validación con hardware y muestras reales.
@@ -25,9 +25,12 @@ precisión del modelo requieren validación con hardware y muestras reales.
 - `mobile/`: app React Native con Expo Go para usuarios, QR fijo y confirmación
   temporal del material.
 - `integration/models/`: pesos del modelo utilizados por la API.
+- `api/app/vision/cabin/`: detector OpenCV de cabina vacía y sus fotos de
+  referencia ([cabin-detection.md](cabin-detection.md)).
 - `vision/`: recursos, notebooks y scripts relacionados con visión.
 - `hardware/`: archivos de diseño y esquemáticos.
-- `firmware/`: reservado para la futura integración del ESP32.
+- `firmware/esp32/`: firmware MicroPython (balanza, sensor inductivo, cámara,
+  servos y cliente de la API).
 - `docs/`: contratos, guías, diagramas y documentación del proyecto.
 - `docker-compose.yml`: servicios locales PostgreSQL, API y panel web. Expo es
   opcional y se inicia con el perfil `mobile` o desde la carpeta móvil.
@@ -46,10 +49,13 @@ crea una transacción ni otorga puntos.
    `dumpiot://machine/{machine_id}`.
 2. Un usuario autenticado reserva esa máquina; la sesión dura **30 minutos**.
 3. La sesión empieza con el estado de cámara `UNKNOWN`. El ESP32 consulta
-   `/api/v1/machines/{machine_id}/session-state` y reporta `EMPTY` u `OCCUPIED`
-   a `/api/v1/machines/{machine_id}/chamber-state`, autenticándose con
-   `X-Machine-Key`. `EMPTY` solo significa lista cuando el reporte tiene menos
-   de 15 segundos; el intervalo de reporte inicial propuesto es 5 segundos.
+   `/api/v1/machines/{machine_id}/session-state`. Cuando la balanza lee vacío,
+   envía una foto a `/api/v1/machines/{machine_id}/chamber-image`; la API la
+   compara con las referencias de cabina vacía y registra `EMPTY` solo si
+   cámara y balanza coinciden. Con un objeto en la balanza reporta `OCCUPIED`
+   en `/chamber-state`. Todo con `X-Machine-Key`. `EMPTY` solo significa lista
+   cuando el reporte tiene menos de 15 segundos; el intervalo de reporte es
+   5 segundos.
 4. La máquina envía una captura a `POST /api/v1/classifications/pending` con
    su `machine_session_id`, metadatos e imagen. La llamada requiere
    `X-Machine-Key` cuando la clave está configurada.
@@ -216,12 +222,13 @@ Empieza por [Swagger](http://localhost:8000/docs). Las rutas tienen el prefijo
 | Consultar perfil y puntos | `GET /api/v1/users/me` | JWT de usuario. |
 | Iniciar sesión QR | `POST /api/v1/machine-sessions` | JWT; `machine_id`. |
 | Consultar sesión y cámara desde ESP32 | `GET /api/v1/machines/{machine_id}/session-state` | `X-Machine-Key`; devuelve `IDLE` o la sesión activa. |
-| Reportar cámara vacía/ocupada | `POST /api/v1/machines/{machine_id}/chamber-state` | `X-Machine-Key`; JSON `{"estado_camara":"EMPTY"}` o `{"estado_camara":"OCCUPIED"}`. |
+| Confirmar cabina vacía con foto | `POST /api/v1/machines/{machine_id}/chamber-image` | `X-Machine-Key`; multipart `sensor_ocupado` (`true`/`false`) e `image`. Prueba con `api/app/vision/cabin/references/cabin_empty_1.jpeg`. |
+| Reportar cámara ocupada | `POST /api/v1/machines/{machine_id}/chamber-state` | `X-Machine-Key`; JSON `{"estado_camara":"OCCUPIED"}`. `EMPTY` por JSON solo con `CHAMBER_EMPTY_REQUIRES_CAMERA=false`. |
 | Clasificar inmediatamente | `POST /api/v1/classifications` | Multipart `metadata` e `image`; clave de máquina si está configurada. |
 | Enviar captura para revisión | `POST /api/v1/classifications/pending` | Sesión QR activa, multipart `machine_session_id`, `metadata`, `image` y clave de máquina si está configurada. |
 | Ver objeto pendiente | `GET /api/v1/machine-sessions/current/pending-object` | JWT del titular de la sesión. |
 | Confirmar categoría | `POST /api/v1/machine-sessions/current/pending-object/{pending_id}/review` | JWT; `material_confirmado` entre `BOTELLA_PLASTICA`, `CARTON`, `LATA`, `VIDRIO`. |
-| Finalizar sesión y acreditar | `POST /api/v1/machine-sessions/{session_id}/finish` | JWT del titular; cuerpo JSON requerido, por ejemplo `{}` o `{"motivo":"..."}`; requiere reporte reciente `EMPTY`, acredita solo eventos `ACCEPTED`. |
+| Finalizar sesión y acreditar | `POST /api/v1/machine-sessions/{session_id}/finish` | JWT del titular; cuerpo JSON requerido, por ejemplo `{}` o `{"motivo":"..."}`; requiere `EMPTY` confirmado por cámara hace menos de 15 s, acredita solo eventos `ACCEPTED`. |
 | Ver imagen pendiente | `GET /api/v1/machine-sessions/current/pending-object/{pending_id}/image` | JWT del titular de la sesión. |
 | Consultar historial de reciclaje | `GET /api/v1/me/recycling-history` | JWT de usuario. |
 | Consultar resultado desde la máquina | `GET /api/v1/classifications/pending/{pending_id}?machine_id=RVM-01` | Clave de máquina si está configurada. |
@@ -234,7 +241,9 @@ Para probar la revisión desde el teléfono:
 3. Desde el simulador de máquina o Swagger, envía una captura con el mismo
    `machine_id`, el `machine_session_id` activo y `anonymous_session_id: null`.
 4. Confirma la categoría en la app antes de que venza el objeto pendiente.
-5. Finaliza la sesión desde la app. Consulta el saldo en Inicio o en el perfil,
+5. Envía `cabin_empty_1.jpeg` a `chamber-image` con `sensor_ocupado=false`
+   (antes de 15 s de finalizar) para que la cabina quede vacía.
+6. Finaliza la sesión desde la app. Consulta el saldo en Inicio o en el perfil,
    y los detalles en el historial.
 
 Una clasificación aceptada solo recibe puntos si hay una categoría configurada
@@ -242,9 +251,8 @@ para ese material. El administrador configura el valor por objeto en
 `categorias_material.puntos_otorgados`. El endpoint clásico
 `POST /api/v1/classifications` no crea la transacción de puntos.
 
-La carpeta `firmware/` todavía no contiene firmware ESP32 ejecutable; por ello,
-la carga de imagen para esta prueba se simula desde Swagger, una herramienta
-HTTP o un script local.
+Sin la máquina física, la carga de imagen para esta prueba se simula desde
+Swagger, una herramienta HTTP o un script local.
 
 ## 8. Pruebas y compilaciones
 
@@ -255,7 +263,14 @@ docker compose exec -T api python -m pytest -q `
   tests/test_machine_sessions.py `
   tests/test_classifications.py `
   tests/test_new_endpoints.py `
-  tests/test_persona_a.py
+  tests/test_persona_a.py `
+  tests/test_cabin_detection.py
+```
+
+Evaluar las referencias de cabina vacía (cada una contra las demás):
+
+```powershell
+docker compose exec api python -m app.vision.cabin.cli --evaluate-references
 ```
 
 Si tu versión de PowerShell no acepta el acento grave de continuación, ejecuta
@@ -292,10 +307,16 @@ Para detener Expo o Vite, usa `Ctrl+C` en la terminal correspondiente.
   compartido antes de desplegar.
 - No se ha verificado el comportamiento con firmware ESP32 ni con sensores
   físicos.
+- El detector de cabina vacía no está calibrado: con las referencias actuales,
+  las fotos vacías nuevas superan el umbral y se marcan ocupadas. Mientras no se
+  calibre, la app no ofrecerá finalizar salvo en modo solo balanza
+  (`CHAMBER_EMPTY_REQUIRES_CAMERA=false` y `USAR_CAMARA_PARA_VACIO = False`).
+  Ver [cabin-detection.md](cabin-detection.md).
 
 Documentación complementaria:
 
 - [Guía paso a paso local](../GUIA_EJECUCION_LOCAL.md)
 - [Contrato del flujo de firmware](firmware-api-contract.md)
 - [Contrato de clasificación Fog](fog-api-contract.md)
+- [Detección de cabina vacía con cámara](cabin-detection.md)
 - [Guía de backend y datos](backend-persona-a.md)

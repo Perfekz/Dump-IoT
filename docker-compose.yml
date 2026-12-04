@@ -26,8 +26,18 @@ services:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
       JWT_ACCESS_TOKEN_MINUTES: ${JWT_ACCESS_TOKEN_MINUTES:-30}
       VISION_MODEL_PATH: ${VISION_MODEL_PATH:-/app/integration/models/best.pt}
+      CHAMBER_EMPTY_REQUIRES_CAMERA: ${CHAMBER_EMPTY_REQUIRES_CAMERA:-true}
+      CABIN_REFERENCE_DIR: ${CABIN_REFERENCE_DIR:-}
+      CABIN_PIXEL_THRESHOLD: ${CABIN_PIXEL_THRESHOLD:-25}
+      CABIN_CHANGE_PERCENT_THRESHOLD: ${CABIN_CHANGE_PERCENT_THRESHOLD:-5.0}
+      CABIN_BLUR_KERNEL: ${CABIN_BLUR_KERNEL:-5}
+      CABIN_NORMALIZE_BRIGHTNESS: ${CABIN_NORMALIZE_BRIGHTNESS:-false}
+      CABIN_CAPTURE_DIR: ${CABIN_CAPTURE_DIR:-}
     ports:
       - "${API_PORT:-8000}:8000"
+    volumes:
+      # Capturas de calibración (solo si CABIN_CAPTURE_DIR=/app/cabin_captures).
+      - ./vision/cabin_captures:/app/cabin_captures
     depends_on:
       db:
         condition: service_healthy

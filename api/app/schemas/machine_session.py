@@ -41,6 +41,18 @@ class MachineRuntimeStatusResponse(BaseModel):
     fecha_estado_camara: datetime | None
 
 
+class CabinCameraDetection(BaseModel):
+    estado: Literal["EMPTY", "OCCUPIED"]
+    porcentaje_cambio: float
+    umbral_porcentaje: float
+    referencia_mas_parecida: str
+
+
+class MachineChamberImageResponse(MachineRuntimeStatusResponse):
+    sensor_ocupado: bool
+    deteccion_camara: CabinCameraDetection
+
+
 class MachineSessionFinish(BaseModel):
     motivo: str | None = Field(default=None, max_length=500)
 
