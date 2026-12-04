@@ -7,6 +7,8 @@ from app.models.detalle_transaccion import DetalleTransaccion
 from app.models.premio import Premio
 from app.models.historial_recompensa import HistorialRecompensa
 from app.models.evento_clasificacion import EventoClasificacion
+from app.models.sesion_maquina import SesionMaquina
+from app.models.correccion_clasificacion import CorreccionClasificacion
 
 __all__ = [
     "Base",
@@ -18,4 +20,6 @@ __all__ = [
     "Premio",
     "HistorialRecompensa",
     "EventoClasificacion",
+    "SesionMaquina",
+    "CorreccionClasificacion",
 ]

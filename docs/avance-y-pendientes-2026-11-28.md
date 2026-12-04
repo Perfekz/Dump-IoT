@@ -1,6 +1,6 @@
 # Avance y pendientes de Dump-IoT
 
-**Fecha:** 28 de noviembre de 2026  
+**Fecha:** 3 de diciembre de 2026
 **Propósito:** dejar constancia del trabajo de backend realizado y organizar
 los pendientes de integración, frontend y uso exclusivo de las máquinas.
 
@@ -13,9 +13,10 @@ Docker y `alembic check` no detectó diferencias con los modelos.
 
 El trabajo todavía no está completo de extremo a extremo: el proveedor de
 visión real no está conectado, una inferencia aún no se convierte en una
-decisión validada de aceptación que otorgue puntos, y los frontends no tienen
-los flujos de producto implementados. Tampoco existe todavía la sesión QR
-exclusiva por máquina descrita en este documento.
+decisión validada de aceptación que otorgue puntos, y el flujo de aceptación todavía no acredita puntos a partir de una inferencia.
+La sesión QR exclusiva ya tiene una implementación inicial de backend y
+frontend, pero todavía no se vincula con las clasificaciones, el firmware ni
+las transacciones.
 
 ## Trabajo realizado
 
@@ -36,8 +37,14 @@ exclusiva por máquina descrita en este documento.
 - Se requiere autenticación de máquina para las rutas de máquina, salvo que se
   habilite explícitamente el modo abierto de desarrollo.
 - Se agregaron pruebas para endpoints, autorización, puntos, canjes,
-  clasificaciones e idempotencia. La última validación registrada de la suite
-  del API fue de **40 pruebas aprobadas**.
+  clasificaciones e idempotencia. En esta actualización, las pruebas focalizadas
+  de sesiones QR, correcciones y metadatos aprobaron **9 casos**. La suite
+  completa obtuvo 63 aprobados y 4 fallidos al no poder autenticar contra el
+  PostgreSQL local; las pruebas restantes que no requieren esa conexión
+  aprobaron.
+- La revisión `20261203_0004` añade sesiones QR de diez minutos y correcciones
+  administrativas auditadas; su aplicación debe verificarse en cada base
+  objetivo.
 
 ### Migración y base de datos
 
@@ -77,80 +84,67 @@ Los flujos del frontend se implementan por etapas:
 
 - **Móvil (`mobile/`):** permite iniciar sesión y registrarse como usuario
   normal, consultar perfil, puntos, historiales, premios y realizar canjes.
-  Incluye lectura de QR, pero no inicia sesiones de máquina ni acredita puntos:
-  esas operaciones aún no están disponibles en la API.
-- **Panel administrativo (`web-admin/`):** la aplicación actual solo muestra
-  el título del panel. Faltan inicio de sesión y pantallas para usuarios,
-  categorías/puntos, premios y los historiales administrativos.
+  El QR fijo `dumpiot://machine/{machine_id}` reserva una sesión y permite
+  finalizarla; la app recupera la sesión activa desde la API.
+- **Panel administrativo (`web-admin/`):** permite consultar el historial de
+  máquina, corregir la clase con motivo y auditoría, comparar la decisión
+  original con la efectiva, y liberar sesiones abandonadas.
 - Falta validar el funcionamiento de las aplicaciones en dispositivos y
-  navegadores reales. El flujo de sesión exclusiva de máquina sigue pendiente
-  del backend.
+  navegadores reales y aplicar la migración en el entorno objetivo.
 
-## Pendiente: sesión exclusiva de máquina iniciada por QR
+## Estado del flujo de sesión QR y corrección
 
-### Comportamiento requerido
+### Implementado
 
-Cada máquina tendrá un QR fijo colocado físicamente en ella. El QR identifica
-la máquina; escanearlo inicia una solicitud de sesión para esa máquina.
-Mientras exista una sesión activa de una persona, ninguna otra persona debe
-poder iniciar una sesión o utilizar esa máquina. La aplicación debe informar
-que está ocupada y no permitir que el segundo usuario continúe.
+- El QR fijo identifica la máquina; la app solicita una sesión autenticada al
+  escanearlo o al abrir el deep link.
+- Cada usuario y máquina pueden tener como máximo una sesión activa. La
+  migración aplica índices únicos parciales para reforzar la exclusividad.
+- La sesión expira diez minutos después de iniciarse, puede cerrarla su
+  titular y puede liberar una sesión abandonada un administrador dejando un
+  motivo.
+- El panel permite corregir una clase no transaccionada con motivo obligatorio.
+  Conserva la predicción/decisión originales y guarda por separado clase,
+  decisión recalculada, administrador, fecha y motivo.
+- La corrección usa la política de aceptación vigente y las lecturas físicas
+  registradas; no vuelve a ejecutar el modelo porque no se almacenan las fotos.
 
-El QR fijo identifica la máquina, pero no debe ser la única autorización: la
-sesión debe quedar asociada en el backend al usuario autenticado y a la máquina.
-La máquina debe aceptar operaciones únicamente para la sesión activa válida.
+### Fuera del alcance implementado
 
-### Trabajo de implementación
+- Las clasificaciones todavía no reciben ni validan `machine_session_id`; el
+  firmware no transmite la sesión QR.
+- La sesión QR no se asocia a una clasificación, transacción ni acreditación
+  de puntos. El firmware debe seguir enviando `anonymous_session_id: null`.
+- Por tanto, reservar una máquina en la app no autoriza por sí solo al firmware
+  ni garantiza que la máquina impida físicamente su uso por otra persona.
 
-1. Definir el modelo de sesión activa y su ciclo de vida, incluyendo la
-   asociación entre usuario, máquina y transacciones.
-2. Añadir una operación atómica para reservar/iniciar sesión solo si la máquina
-   no tiene otra activa. Dos solicitudes simultáneas deben producir como máximo
-   una reserva exitosa.
-3. Definir cómo consulta la aplicación si la máquina está libre, ocupada por
-   esa persona u ocupada por otra.
-4. Añadir el cierre explícito al terminar el uso y un mecanismo de vencimiento
-   o recuperación para sesiones abandonadas, desconexiones o cierres
-   inesperados. El plazo y las reglas de recuperación están por acordar.
-5. Asociar la sesión activa con clasificaciones y transacciones; no aceptar
-   que el móvil elija directamente el usuario al que se acreditan puntos.
-6. Diseñar la experiencia móvil para escanear el QR y mostrar los estados
-   “disponible”, “en uso por ti”, “ocupada por otra persona” y “sesión
-   finalizada”.
-7. Probar concurrencia, expiración, reintentos y seguridad del flujo.
-
-### Criterios de aceptación para el QR
+### Siguientes validaciones e integración
 
 - Si dos usuarios intentan reservar la misma máquina al mismo tiempo, solo uno
   obtiene la sesión activa.
-- Mientras está ocupada, otro usuario recibe un resultado de “máquina ocupada”
-  y no puede enviar objetos ni recibir puntos en esa máquina.
-- Solo el titular de la sesión activa puede continuar el flujo asociado.
-- Al finalizar o expirar la sesión, la máquina puede reservarse de nuevo.
-- Un reintento de la misma solicitud no crea sesiones ni transacciones
-  duplicadas ni acredita puntos dos veces.
-- La reserva y liberación sobreviven reinicios del cliente; su estado se
-  determina desde el backend.
+- Validar en un dispositivo el escaneo, deep link, recuperación tras reinicio,
+  cierre manual, expiración, máquina ocupada y liberación desde el panel.
+- Definir un contrato para que firmware consulte/verifique la sesión válida
+  antes de procesar un objeto; no incluir credenciales de máquina en el QR.
+- Diseñar después la asociación atómica entre sesión, clasificación aceptada,
+  transacción e idempotencia de puntos. No confiar en un `id_usuario` enviado
+  por el móvil o firmware.
 
 ## Lista priorizada de pendientes
 
 1. **Cerrar el flujo válido de aceptación y puntos:** enlazar decisión Fog,
    comprobaciones físicas, sesión activa y transacción; asegurar atomicidad e
    idempotencia.
-2. **Implementar sesión exclusiva por QR:** modelo persistente, reserva
-   atómica, estado, cierre y recuperación de sesiones abandonadas.
+2. **Integrar la sesión QR con el firmware:** validar la reserva antes de
+   procesar objetos y definir la asociación segura con clasificaciones.
 3. **Integrar el proveedor Fog real:** conectar los pesos disponibles y probar
    la inferencia en el dispositivo Fog sin guardar imágenes en la base.
-4. **Completar el frontend móvil:** integrar el escaneo QR con el futuro estado
-   de máquina y el flujo de aceptación; la cuenta, puntos, historiales,
-   catálogo y canjes ya están conectados a los endpoints disponibles.
-5. **Construir el panel administrativo web:** acceso de administrador,
-   usuarios, categorías y puntos, premios, historial de reciclaje, canjes e
-   historial de máquina.
-6. **Integrar y probar el sistema completo:** API, PostgreSQL, aplicaciones,
+4. **Validar los frontends del QR:** probar escaneo, expiración, conflictos y
+   cierre/liberación en dispositivos y navegadores reales.
+5. **Integrar y probar el sistema completo:** API, PostgreSQL, aplicaciones,
    firmware/ESP32 y máquina física; comprobar desconexiones, errores y
    concurrencia.
-7. **Validar entornos de entrega:** ejecutar migraciones y pruebas en la base
+6. **Validar entornos de entrega:** ejecutar migraciones y pruebas en la base
    objetivo, configurar secretos fuera del repositorio y revisar permisos de
    producción.
 

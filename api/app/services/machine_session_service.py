@@ -1,0 +1,210 @@
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from app.models.sesion_maquina import SesionMaquina
+
+
+SESSION_DURATION = timedelta(minutes=10)
+
+
+class MachineSessionNotFoundError(LookupError):
+    pass
+
+
+class MachineOccupiedError(ValueError):
+    pass
+
+
+class UserHasActiveMachineSessionError(ValueError):
+    pass
+
+
+def _expire_active_sessions(db: Session, now: datetime) -> None:
+    result = db.execute(
+        update(SesionMaquina)
+        .where(
+            SesionMaquina.estado == "ACTIVE",
+            SesionMaquina.fecha_expiracion <= now,
+        )
+        .values(estado="EXPIRED")
+    )
+    if result.rowcount:
+        db.commit()
+
+
+def get_active_session_for_user(
+    db: Session,
+    *,
+    user_id: int,
+    now: datetime | None = None,
+) -> SesionMaquina | None:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    return db.scalar(
+        select(SesionMaquina).where(
+            SesionMaquina.id_usuario == user_id,
+            SesionMaquina.estado == "ACTIVE",
+        )
+    )
+
+
+def get_active_machine_session(
+    db: Session,
+    *,
+    session_id: UUID,
+    machine_id: str,
+    now: datetime | None = None,
+) -> SesionMaquina | None:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    return db.scalar(
+        select(SesionMaquina).where(
+            SesionMaquina.id_sesion_maquina == session_id,
+            SesionMaquina.machine_id == machine_id,
+            SesionMaquina.estado == "ACTIVE",
+        )
+    )
+
+
+def start_machine_session(
+    db: Session,
+    *,
+    user_id: int,
+    machine_id: str,
+    now: datetime | None = None,
+) -> tuple[SesionMaquina, bool]:
+    current_time = now or datetime.now(timezone.utc)
+    normalized_machine_id = machine_id.strip()
+    _expire_active_sessions(db, current_time)
+
+    active_for_user = db.scalar(
+        select(SesionMaquina).where(
+            SesionMaquina.id_usuario == user_id,
+            SesionMaquina.estado == "ACTIVE",
+        )
+    )
+    if active_for_user is not None:
+        if active_for_user.machine_id == normalized_machine_id:
+            return active_for_user, False
+        raise UserHasActiveMachineSessionError(
+            "Ya tienes una sesión activa en otra máquina."
+        )
+
+    active_for_machine = db.scalar(
+        select(SesionMaquina).where(
+            SesionMaquina.machine_id == normalized_machine_id,
+            SesionMaquina.estado == "ACTIVE",
+        )
+    )
+    if active_for_machine is not None:
+        raise MachineOccupiedError("La máquina ya está en uso.")
+
+    session = SesionMaquina(
+        machine_id=normalized_machine_id,
+        id_usuario=user_id,
+        fecha_inicio=current_time,
+        fecha_expiracion=current_time + SESSION_DURATION,
+        estado="ACTIVE",
+    )
+    db.add(session)
+    try:
+        db.commit()
+        db.refresh(session)
+        return session, True
+    except IntegrityError:
+        db.rollback()
+        active_for_user = db.scalar(
+            select(SesionMaquina).where(
+                SesionMaquina.id_usuario == user_id,
+                SesionMaquina.estado == "ACTIVE",
+            )
+        )
+        if active_for_user is not None:
+            if active_for_user.machine_id == normalized_machine_id:
+                return active_for_user, False
+            raise UserHasActiveMachineSessionError(
+                "Ya tienes una sesión activa en otra máquina."
+            )
+
+        active_for_machine = db.scalar(
+            select(SesionMaquina).where(
+                SesionMaquina.machine_id == normalized_machine_id,
+                SesionMaquina.estado == "ACTIVE",
+            )
+        )
+        if active_for_machine is not None:
+            raise MachineOccupiedError("La máquina ya está en uso.")
+        raise
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+
+def finish_machine_session(
+    db: Session,
+    *,
+    session_id: UUID,
+    actor_user_id: int,
+    actor_is_admin: bool,
+    reason: str | None = None,
+    now: datetime | None = None,
+) -> SesionMaquina:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    session = db.get(SesionMaquina, session_id)
+    if session is None:
+        raise MachineSessionNotFoundError("La sesión de máquina no existe.")
+    if session.id_usuario != actor_user_id and not actor_is_admin:
+        raise PermissionError("No puedes finalizar la sesión de otra persona.")
+    if session.estado != "ACTIVE":
+        return session
+
+    session.estado = "FINISHED"
+    session.fecha_fin = current_time
+    session.id_usuario_cierre = actor_user_id
+    session.motivo_cierre = reason
+    try:
+        db.commit()
+        db.refresh(session)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    return session
+
+
+def release_machine_session(
+    db: Session,
+    *,
+    session_id: UUID,
+    admin_user_id: int,
+    reason: str,
+    now: datetime | None = None,
+) -> SesionMaquina:
+    return finish_machine_session(
+        db,
+        session_id=session_id,
+        actor_user_id=admin_user_id,
+        actor_is_admin=True,
+        reason=reason,
+        now=now,
+    )
+
+
+def list_active_machine_sessions(
+    db: Session,
+    *,
+    now: datetime | None = None,
+) -> list[SesionMaquina]:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    return list(
+        db.scalars(
+            select(SesionMaquina)
+            .where(SesionMaquina.estado == "ACTIVE")
+            .order_by(SesionMaquina.fecha_inicio.desc())
+        )
+    )

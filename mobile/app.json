@@ -2,6 +2,7 @@
   "expo": {
     "name": "Dump-IoT",
     "slug": "dump-iot",
+    "scheme": "dumpiot",
     "version": "0.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",

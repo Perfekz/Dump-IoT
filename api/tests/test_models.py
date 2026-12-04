@@ -3,7 +3,9 @@ from app.models import (
     CategoriaMaterial,
     DetalleTransaccion,
     HistorialReciclaje,
+    CorreccionClasificacion,
     SesionAnonima,
+    SesionMaquina,
     Usuario,
 )
 
@@ -20,7 +22,12 @@ def test_initial_er_metadata_contains_proposed_tables() -> None:
         "premios",
         "historial_recompensas",
         "eventos_clasificacion",
+        "sesiones_maquina",
+        "correcciones_clasificacion",
     }
+
+    assert SesionMaquina.__tablename__ == "sesiones_maquina"
+    assert CorreccionClasificacion.__tablename__ == "correcciones_clasificacion"
 
 
 def test_transaction_requires_one_owner_type() -> None:

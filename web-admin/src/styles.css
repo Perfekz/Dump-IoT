@@ -144,10 +144,10 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .field { display: flex; flex-direction: column; gap: 7px; color: #425047; font-size: 11px; font-weight: 600; }
 .field > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .field > span small { color: #9aa39d; font-size: 9px; font-weight: 400; }
-.field input, .field textarea, .search-field input { width: 100%; outline: 0; border: 1px solid #dfe6e0; border-radius: 8px; color: #26332b; background: #fff; transition: border-color .15s, box-shadow .15s; }
-.field input, .field textarea { min-height: 41px; padding: 0 11px; font-size: 11px; }
+.field input, .field textarea, .field select, .search-field input { width: 100%; outline: 0; border: 1px solid #dfe6e0; border-radius: 8px; color: #26332b; background: #fff; transition: border-color .15s, box-shadow .15s; }
+.field input, .field textarea, .field select { min-height: 41px; padding: 0 11px; font-size: 11px; }
 .field textarea { padding: 11px; resize: vertical; }
-.field input:focus, .field textarea:focus, .search-field input:focus { border-color: #6ea986; box-shadow: 0 0 0 3px rgba(76,151,101,.1); }
+.field input:focus, .field textarea:focus, .field select:focus, .search-field input:focus { border-color: #6ea986; box-shadow: 0 0 0 3px rgba(76,151,101,.1); }
 .field input::placeholder, .field textarea::placeholder, .search-field input::placeholder { color: #aab3ac; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px; }
 .field-span { grid-column: 1 / -1; }
@@ -261,6 +261,17 @@ td strong { color: #3f4c43; font-weight: 600; }
 .data-error { margin: 13px 17px; }
 .editor-card { margin-bottom: 17px; padding: 19px; }
 .editor-card .section-title { margin-bottom: 17px; }
+.editor-card > p { color: #78827b; font-size: 11px; line-height: 1.6; }
+.machine-sessions-card { margin-bottom: 17px; }
+.active-session-list { padding: 0 17px 12px; }
+.active-session-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #f0f2f0; }
+.active-session-row > span { display: flex; flex-direction: column; gap: 4px; color: #46534a; font-size: 11px; }
+.active-session-row small { color: #8c978f; font-size: 9px; }
+.audit-details { margin-top: 7px; color: #66736a; font-size: 9px; white-space: normal; }
+.audit-details summary { color: var(--green); cursor: pointer; }
+.audit-details p { max-width: 220px; margin: 6px 0; line-height: 1.4; }
+.audit-details p small { display: block; margin-top: 3px; color: #89948c; }
+.machine-history-note { margin: 12px 2px; color: #879189; font-size: 10px; line-height: 1.5; }
 
 @media (max-width: 1080px) {
   .sidebar { width: 225px; }

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Linking,
   Modal,
   Pressable,
   SafeAreaView,
@@ -16,6 +17,7 @@ import ProfileScreen from "./src/screens/ProfileScreen";
 import RewardsScreen from "./src/screens/RewardsScreen";
 import ScannerScreen from "./src/screens/ScannerScreen";
 import { apiRequest, ApiError } from "./src/services/api";
+import { parseMachineDeepLink } from "./src/services/machineSessions";
 import { readToken, removeToken, writeToken } from "./src/services/tokenStorage";
 import { colors } from "./src/theme";
 
@@ -31,6 +33,24 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [ready, setReady] = useState(false);
   const [startupMessage, setStartupMessage] = useState("");
+  const [pendingMachineId, setPendingMachineId] = useState(null);
+
+  const handleMachineLink = useCallback((url) => {
+    const machineId = parseMachineDeepLink(url);
+    if (machineId) setPendingMachineId(machineId);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const subscription = Linking.addEventListener("url", ({ url }) => handleMachineLink(url));
+    Linking.getInitialURL()
+      .then((url) => { if (active && url) handleMachineLink(url); })
+      .catch((error) => { if (active) setStartupMessage(`No se pudo abrir el enlace QR: ${error.message}`); });
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [handleMachineLink]);
 
   useEffect(() => {
     let active = true;
@@ -93,6 +113,8 @@ export default function App() {
     setStartupMessage(message);
   }, []);
 
+  const clearPendingMachineLink = useCallback(() => setPendingMachineId(null), []);
+
   if (!ready) {
     return (
       <SafeAreaView style={styles.root}>
@@ -111,13 +133,25 @@ export default function App() {
     );
   }
 
-  return <AppShell onLogout={logout} onUserUpdated={updateUser} session={session} />;
+  return (
+    <AppShell
+      initialMachineId={pendingMachineId}
+      onLogout={logout}
+      onMachineLinkHandled={clearPendingMachineLink}
+      onUserUpdated={updateUser}
+      session={session}
+    />
+  );
 }
 
-function AppShell({ session, onUserUpdated, onLogout }) {
-  const [screen, setScreen] = useState("home");
+function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachineLinkHandled }) {
+  const [screen, setScreen] = useState(initialMachineId ? "scanner" : "home");
   const [menuOpen, setMenuOpen] = useState(false);
   const activeItem = menuItems.find((item) => item.id === screen) || menuItems[0];
+
+  useEffect(() => {
+    if (initialMachineId) setScreen("scanner");
+  }, [initialMachineId]);
 
   function navigate(nextScreen) {
     setScreen(nextScreen);
@@ -167,7 +201,13 @@ function AppShell({ session, onUserUpdated, onLogout }) {
             user={session.user}
           />
         ) : null}
-        {screen === "scanner" ? <ScannerScreen /> : null}
+        {screen === "scanner" ? (
+          <ScannerScreen
+            initialMachineId={initialMachineId}
+            onMachineLinkHandled={onMachineLinkHandled}
+            token={session.token}
+          />
+        ) : null}
       </View>
       <Modal
         animationType="fade"

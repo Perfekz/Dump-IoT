@@ -13,8 +13,15 @@ final de la máquina.
 
 - `POST /api/v1/classifications` recibe una imagen y sus metadatos, ejecuta
   YOLO11n-cls y devuelve la predicción junto con una decisión de aceptación.
+- `POST /api/v1/classifications/pending` permite un flujo alternativo para
+  pruebas: liga la captura a una sesión QR activa, la muestra temporalmente en
+  la app y no devuelve una decisión final hasta que el usuario confirme el
+  material.
 - El evento, la predicción y la decisión se guardan de forma idempotente por
   `event_id`. El historial administrativo también puede mostrar la decisión.
+- La app y el backend permiten reservar por QR una sesión de diez minutos.
+- La imagen del flujo pendiente se mantiene en memoria del API por un máximo
+  de dos minutos; no es almacenamiento durable y se pierde si el API reinicia.
 - El backend conserva el hash de la imagen para detectar reintentos, pero no
   guarda los bytes de la captura; el firmware debe mantenerlos mientras pueda
   necesitar reintentar el mismo evento.
@@ -32,11 +39,16 @@ final de la máquina.
    mismo objeto.
 3. Crear un UUID nuevo para ese objeto y conservar juntos el UUID, los
    metadatos y los bytes de la imagen hasta obtener una respuesta definitiva.
-4. Enviar una solicitud `multipart/form-data` a la API Fog.
-5. Si la respuesta es HTTP `200`, interpretar `decision.status` y
-   `decision.destination`. La máquina debe mapear los destinos lógicos a sus
-   mecanismos físicos.
-6. Si se pierde la respuesta o hay un error de transporte, cualquier reintento
+4. Si hay una sesión QR activa para la máquina, enviar la captura al endpoint
+   pendiente e incluir su `machine_session_id`. Si no se usa el flujo QR,
+   puede utilizarse `POST /api/v1/classifications`.
+5. Para el flujo pendiente, guardar el `pending_id` de la respuesta y consultar
+   periódicamente el resultado usando la misma clave de máquina. Mientras el
+   resultado sea `PENDING`, no accionar ningún mecanismo.
+6. Cuando el resultado sea `COMPLETED`, interpretar
+   `result.decision.status` y `result.decision.destination`. La máquina debe
+   mapear los destinos lógicos a sus mecanismos físicos.
+7. Si se pierde una respuesta o hay un error de transporte, cualquier reintento
    debe usar el mismo UUID, los mismos valores de metadatos y exactamente los
    mismos bytes de imagen. El tiempo de espera, el número de reintentos y la
    acción física de contingencia todavía deben acordarse con el equipo.
@@ -220,16 +232,59 @@ El cuerpo de error usa `detail.code` y `detail.message`; algunas respuestas
   clave de máquina fuera del QR y del repositorio.
 - Desde el ESP32, `localhost` apunta al propio ESP32, no al nodo Fog. Usar la
   dirección o nombre de host del nodo Fog alcanzable en la red.
-- En el entorno local actual, Compose publica la API en `127.0.0.1:8000`; por
-  tanto, el ESP32 no puede alcanzarla por LAN hasta que se configure un binding
-  de red apropiado y se limite el acceso con firewall y clave de máquina.
+- Compose publica por defecto el puerto de API como `8000:8000` en las
+  interfaces del host. Para una prueba desde teléfono o ESP32, configurar el
+  cliente con la IP LAN del equipo; limitar el acceso con firewall y clave de
+  máquina, y no exponer el servicio a redes no confiables.
 
-## Sesión y puntos: fuera del contrato actual
+## Revisión temporal desde la app QR
 
-`POST /api/v1/anonymous-sessions` crea una sesión anónima independiente; no
-reserva una máquina ni vincula por sí sola el QR con un usuario. Mientras no se
-implemente y pruebe el flujo de sesión QR, firmware debe enviar
-`"anonymous_session_id": null`.
+La app reserva una máquina mediante un QR fijo con formato
+`dumpiot://machine/{machine_id}`. Para usuarios autenticados, la API ofrece
+`GET /api/v1/machine-sessions/current`, `POST /api/v1/machine-sessions` y
+`POST /api/v1/machine-sessions/{session_id}/finish`; las sesiones expiran a
+los diez minutos. El panel puede liberar sesiones abandonadas mediante
+`GET /api/v1/admin/machine-sessions` y
+`POST /api/v1/admin/machine-sessions/{session_id}/release`.
+
+El endpoint clásico `POST /api/v1/classifications` sigue siendo inmediato y no
+usa sesiones QR. Para solicitar revisión humana, firmware debe utilizar estos
+endpoints:
+
+1. `POST /api/v1/classifications/pending` (`X-Machine-Key`, multipart) con las
+   partes `machine_session_id` (UUID como texto), `metadata` (JSON) e `image`
+   (JPEG o PNG). `metadata.machine_id` debe coincidir con la máquina de la
+   sesión activa y `anonymous_session_id` debe ser `null`.
+2. La respuesta `202` contiene `pending_id`, `machine_session_id`, `event_id`,
+   `expires_at` y la predicción inicial. Reintentar una misma captura retorna
+   el mismo objeto pendiente mientras no expire.
+3. La app del titular consulta
+   `GET /api/v1/machine-sessions/current/pending-object` con su JWT, y descarga
+   la foto con
+   `GET /api/v1/machine-sessions/current/pending-object/{pending_id}/image`.
+   Ambos endpoints requieren la sesión QR activa del mismo usuario.
+4. La app envía
+   `POST /api/v1/machine-sessions/current/pending-object/{pending_id}/review`
+   con JSON `{"material_confirmado":"LATA"}` (clase elegida de las cuatro
+   admitidas). La predicción original se conserva; la decisión efectiva se
+   calcula usando el material confirmado y las lecturas físicas. La confianza
+   original del modelo no se presenta como si midiera la confirmación humana.
+5. El firmware consulta
+   `GET /api/v1/classifications/pending/{pending_id}?machine_id=RVM-01`
+   usando `X-Machine-Key`. La respuesta tiene `status: "PENDING"` y
+   `result: null` hasta que el usuario confirme. Al completarse, `result`
+   contiene el contrato normal de clasificación, con la predicción original y
+   la decisión efectiva.
+
+El tiempo máximo de espera es dos minutos. Un objeto expirado devuelve
+`410 PENDING_OBJECT_EXPIRED`; no debe tratarse como rechazo ni como permiso
+para aceptar el objeto. Si no llega la confirmación, el firmware debe mantener
+el mecanismo en estado seguro y descartar el ciclo según la contingencia física
+que acuerde el equipo. La revisión no crea transacciones ni asigna puntos.
+
+Este almacenamiento temporal es por proceso y solo sirve para un prototipo de
+una instancia. No desplegar varias réplicas esperando que compartan la cola;
+una siguiente versión necesitaría un almacén compartido y seguro.
 
 Aunque existe `POST /api/v1/recycling/transactions`, no está enlazado a la
 decisión persistida de clasificación ni garantiza idempotencia por
@@ -247,7 +302,5 @@ atómica y puntos queda pendiente del backend.
    confianza con resultados del modelo.
 4. Confirmar el mapeo de `BOTELLA_PLASTICA`, `LATA` y `REJECT_BIN` a los
    actuadores, incluidos los estados físicos de error y la pérdida de conexión.
-5. Diseñar la sesión exclusiva por QR y vincularla de manera segura con la
-   clasificación y futura transacción de puntos.
-6. Probar en la máquina los casos aceptados, rechazados, inconclusos, errores
+5. Probar en la máquina los casos aceptados, rechazados, inconclusos, errores
    HTTP y reintentos idempotentes.

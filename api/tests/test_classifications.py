@@ -14,9 +14,12 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
 from app.models.evento_clasificacion import EventoClasificacion
+from app.models.usuario import Usuario
 from app.routers.classifications import get_vision_provider
 from app.schemas.classification import VisionPrediction
 from app.services.classification_input import MAX_IMAGE_BYTES
+from app.services.pending_classification_service import pending_classification_store
+from app.security import create_access_token, hash_password
 from app.vision.provider import VisionInferenceError
 
 
@@ -42,6 +45,7 @@ def isolate_database(monkeypatch):
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
     monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    pending_classification_store.clear()
 
 
 def create_png() -> bytes:
@@ -78,6 +82,26 @@ class FakeVisionProvider:
 def set_open_development_auth(monkeypatch) -> None:
     monkeypatch.setenv("ALLOW_UNAUTHENTICATED_MACHINES", "true")
     monkeypatch.delenv("MACHINE_API_KEY", raising=False)
+
+
+def create_authenticated_user() -> tuple[int, str]:
+    with TestSessionLocal() as db:
+        user = Usuario(
+            nombre="Test User",
+            correo=f"{uuid4().hex}@example.com",
+            contrasena_hash=hash_password("password-123"),
+            rol="registrado",
+            puntos_acumulados=0,
+            puntos_canjeados=0,
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        return user.id_usuario, create_access_token(user.id_usuario)
+
+
+def user_auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
 
 
 def test_classification_returns_503_when_vision_is_unavailable(monkeypatch) -> None:
@@ -427,3 +451,157 @@ def test_classification_rejects_content_type_that_does_not_match_image(monkeypat
 
     assert response.status_code == 415
     assert response.json()["detail"]["code"] == "IMAGE_TYPE_MISMATCH"
+
+
+def test_pending_review_sends_confirmed_result_to_machine(monkeypatch) -> None:
+    set_open_development_auth(monkeypatch)
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
+
+    class LowConfidenceProvider:
+        calls = 0
+
+        def predict(self, image_bytes: bytes) -> VisionPrediction:
+            self.calls += 1
+            return VisionPrediction(
+                model_version="fake-test-model",
+                image_width=20,
+                image_height=10,
+                class_id=0,
+                class_name="BOTELLA_PLASTICA",
+                confidence=0.4,
+            )
+
+    provider = LowConfidenceProvider()
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_vision_provider,
+        lambda: provider,
+    )
+    _, token = create_authenticated_user()
+    session_response = client.post(
+        "/api/v1/machine-sessions",
+        headers=user_auth(token),
+        json={"machine_id": "RVM-01"},
+    )
+    assert session_response.status_code == 201
+    machine_session_id = session_response.json()["id_sesion_maquina"]
+
+    metadata = create_metadata()
+    metadata["metal_detected"] = True
+    image = create_png()
+    submitted = client.post(
+        "/api/v1/classifications/pending",
+        data={
+            "machine_session_id": machine_session_id,
+            "metadata": json.dumps(metadata),
+        },
+        files={"image": ("capture.png", image, "image/png")},
+    )
+    assert submitted.status_code == 202
+    pending_id = submitted.json()["pending_id"]
+    assert submitted.json()["prediction"]["class_name"] == "BOTELLA_PLASTICA"
+
+    _, other_token = create_authenticated_user()
+    other_session = client.post(
+        "/api/v1/machine-sessions",
+        headers=user_auth(other_token),
+        json={"machine_id": "RVM-02"},
+    )
+    assert other_session.status_code == 201
+    forbidden_image = client.get(
+        f"/api/v1/machine-sessions/current/pending-object/{pending_id}/image",
+        headers=user_auth(other_token),
+    )
+    assert forbidden_image.status_code == 403
+    forbidden_review = client.post(
+        f"/api/v1/machine-sessions/current/pending-object/{pending_id}/review",
+        headers=user_auth(other_token),
+        json={"material_confirmado": "LATA"},
+    )
+    assert forbidden_review.status_code == 403
+
+    before_review = client.get(
+        f"/api/v1/classifications/pending/{pending_id}",
+        params={"machine_id": "RVM-01"},
+    )
+    assert before_review.status_code == 200
+    assert before_review.json()["status"] == "PENDING"
+    assert before_review.json()["result"] is None
+
+    pending_for_user = client.get(
+        "/api/v1/machine-sessions/current/pending-object",
+        headers=user_auth(token),
+    )
+    assert pending_for_user.status_code == 200
+    assert pending_for_user.json()["pending_id"] == pending_id
+    downloaded_image = client.get(
+        f"/api/v1/machine-sessions/current/pending-object/{pending_id}/image",
+        headers=user_auth(token),
+    )
+    assert downloaded_image.status_code == 200
+    assert downloaded_image.content == image
+
+    reviewed = client.post(
+        f"/api/v1/machine-sessions/current/pending-object/{pending_id}/review",
+        headers=user_auth(token),
+        json={"material_confirmado": "LATA"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["decision_original"]["reason_code"] == (
+        "CONFIDENCE_BELOW_MINIMUM"
+    )
+    assert reviewed.json()["material_confirmado"] == "LATA"
+    assert reviewed.json()["decision_efectiva"]["status"] == "ACCEPTED"
+
+    machine_result = client.get(
+        f"/api/v1/classifications/pending/{pending_id}",
+        params={"machine_id": "RVM-01"},
+    )
+    assert machine_result.status_code == 200
+    assert machine_result.json()["status"] == "COMPLETED"
+    assert machine_result.json()["result"]["prediction"]["class_name"] == (
+        "BOTELLA_PLASTICA"
+    )
+    assert machine_result.json()["result"]["decision"]["material"] == "LATA"
+
+    retry = client.post(
+        "/api/v1/classifications/pending",
+        data={
+            "machine_session_id": machine_session_id,
+            "metadata": json.dumps(metadata),
+        },
+        files={"image": ("capture.png", image, "image/png")},
+    )
+    assert retry.status_code == 200
+    assert retry.json()["pending_id"] == pending_id
+    assert provider.calls == 1
+
+    with TestSessionLocal() as db:
+        event = db.get(EventoClasificacion, UUID(str(metadata["event_id"])))
+        assert event is not None
+        assert event.id_sesion_maquina == UUID(machine_session_id)
+        assert event.material_confirmado == "LATA"
+        assert event.decision_efectiva["status"] == "ACCEPTED"
+
+    image_after_review = client.get(
+        f"/api/v1/machine-sessions/current/pending-object/{pending_id}/image",
+        headers=user_auth(token),
+    )
+    assert image_after_review.status_code == 410
+
+
+def test_pending_review_requires_active_session_for_matching_machine(monkeypatch) -> None:
+    set_open_development_auth(monkeypatch)
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
+    _, token = create_authenticated_user()
+    metadata = create_metadata()
+    response = client.post(
+        "/api/v1/classifications/pending",
+        data={
+            "machine_session_id": str(uuid4()),
+            "metadata": json.dumps(metadata),
+        },
+        files={"image": ("capture.png", create_png(), "image/png")},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "INVALID_MACHINE_SESSION"

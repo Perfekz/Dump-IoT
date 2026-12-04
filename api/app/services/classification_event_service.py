@@ -1,11 +1,11 @@
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
-from uuid import UUID
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.evento_clasificacion import EventoClasificacion
 from app.models.sesion_anonima import SesionAnonima
@@ -31,7 +31,7 @@ class ClassificationEventResult:
     decision: AcceptanceDecision
 
 
-def _request_fingerprint(metadata: ClassificationMetadata, image_bytes: bytes) -> str:
+def request_fingerprint(metadata: ClassificationMetadata, image_bytes: bytes) -> str:
     digest = hashlib.sha256()
     digest.update(metadata.model_dump_json().encode("utf-8"))
     digest.update(b"\0")
@@ -49,7 +49,7 @@ def find_classification_event(
     event = db.get(EventoClasificacion, event_id)
     if event is None:
         return None
-    if event.request_sha256 != _request_fingerprint(metadata, image_bytes):
+    if event.request_sha256 != request_fingerprint(metadata, image_bytes):
         raise EventIdConflictError(
             "El event_id ya fue utilizado con metadatos o imagen diferentes."
         )
@@ -86,8 +86,13 @@ def persist_classification_event(
     image_bytes: bytes,
     prediction: VisionPrediction,
     decision: AcceptanceDecision,
+    machine_session_id: UUID | None = None,
+    confirmed_material: str | None = None,
+    effective_decision: AcceptanceDecision | None = None,
+    reviewed_by_user_id: int | None = None,
+    reviewed_at: datetime | None = None,
 ) -> ClassificationEventResult:
-    fingerprint = _request_fingerprint(metadata, image_bytes)
+    fingerprint = request_fingerprint(metadata, image_bytes)
     if (
         metadata.anonymous_session_id is not None
         and db.get(SesionAnonima, metadata.anonymous_session_id) is None
@@ -100,10 +105,19 @@ def persist_classification_event(
         metal_detected=metadata.metal_detected,
         captured_at=metadata.captured_at,
         anonymous_session_id=metadata.anonymous_session_id,
+        id_sesion_maquina=machine_session_id,
         request_sha256=fingerprint,
         model_version=prediction.model_version,
         prediction=prediction.model_dump(mode="json"),
         decision=decision.model_dump(mode="json"),
+        material_confirmado=confirmed_material,
+        decision_efectiva=(
+            effective_decision.model_dump(mode="json")
+            if effective_decision is not None
+            else None
+        ),
+        id_usuario_revision=reviewed_by_user_id,
+        fecha_revision=reviewed_at,
     )
     db.add(event)
     try:
@@ -133,6 +147,7 @@ def list_classification_events(
 ) -> list[EventoClasificacion]:
     statement = (
         select(EventoClasificacion)
+        .options(selectinload(EventoClasificacion.correcciones))
         .order_by(EventoClasificacion.fecha_registro.desc())
         .limit(limit)
         .offset(offset)

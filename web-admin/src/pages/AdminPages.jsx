@@ -466,7 +466,7 @@ function dateToIso(value, endOfDay = false) {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
 }
 
-function HistoryPage({ title, eyebrow, description, path, columns, filters = [], dateParam = true }) {
+function HistoryPage({ title, eyebrow, description, path, columns, filters = [], dateParam = true, reloadTrigger = 0, showHeading = true }) {
   const [filterValues, setFilterValues] = useState({});
   const [appliedFilters, setAppliedFilters] = useState({});
   const [rows, setRows] = useState([]);
@@ -498,7 +498,7 @@ function HistoryPage({ title, eyebrow, description, path, columns, filters = [],
       .catch((requestError) => { if (active) setError(requestError.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [path, offset, appliedFilters, reload, dateParam, filters]);
+  }, [path, offset, appliedFilters, reload, dateParam, filters, reloadTrigger]);
 
   function applyFilters(event) {
     event.preventDefault();
@@ -514,7 +514,7 @@ function HistoryPage({ title, eyebrow, description, path, columns, filters = [],
 
   return (
     <>
-      <PageHeading eyebrow={eyebrow} title={title} description={description} />
+      {showHeading && <PageHeading eyebrow={eyebrow} title={title} description={description} />}
       <section className="surface-card">
         <form className="filter-toolbar" onSubmit={applyFilters}>
           <div className="filter-fields">
@@ -599,25 +599,124 @@ function decisionLabel(decision) {
   return decision.status || "Sin decisión";
 }
 
-const machineColumns = [
-  { key: "event_id", label: "Evento", render: (row) => <span className="mono" title={row.event_id}>{String(row.event_id).slice(0, 8)}…</span> },
-  { key: "machine_id", label: "Máquina", render: (row) => <span className="machine-tag">{row.machine_id}</span> },
-  { key: "captured_at", label: "Captura", render: (row) => dateTime(row.captured_at) },
-  { key: "weight_g", label: "Peso", render: (row) => <NumberValue value={row.weight_g} suffix=" g" /> },
-  { key: "metal_detected", label: "Metal", render: (row) => row.metal_detected ? "Detectado" : "No detectado" },
-  { key: "prediction", label: "Predicción", render: (row) => <span>{row.prediction?.class_name || "—"}<small className="cell-subtext">{row.prediction?.confidence === undefined ? "" : `${(row.prediction.confidence * 100).toFixed(1)}% confianza`}</small></span> },
-  { key: "decision", label: "Decisión", render: (row) => <span className={`status-pill ${row.decision?.status === "ACCEPTED" ? "status-active" : row.decision?.status === "REJECTED" ? "status-inactive" : "status-pending"}`}><i />{decisionLabel(row.decision)}</span> },
-];
+const machineFilters = [{ name: "maquina", query: "machine_id", label: "ID de máquina", placeholder: "Todas" }];
+
+function machineColumns() {
+  return [
+    { key: "event_id", label: "Evento", render: (row) => <span className="mono" title={row.event_id}>{String(row.event_id).slice(0, 8)}…</span> },
+    { key: "machine_id", label: "Máquina", render: (row) => <span className="machine-tag">{row.machine_id}</span> },
+    { key: "captured_at", label: "Captura", render: (row) => dateTime(row.captured_at) },
+    { key: "weight_g", label: "Peso", render: (row) => <NumberValue value={row.weight_g} suffix=" g" /> },
+    { key: "metal_detected", label: "Metal", render: (row) => row.metal_detected ? "Detectado" : "No detectado" },
+    { key: "prediction", label: "Predicción original", render: (row) => <span>{row.prediction?.class_name || "—"}<small className="cell-subtext">{row.prediction?.confidence === undefined ? "" : `${(row.prediction.confidence * 100).toFixed(1)}% confianza`}</small></span> },
+    { key: "decision", label: "Decisión original", render: (row) => <span className={`status-pill ${row.decision?.status === "ACCEPTED" ? "status-active" : row.decision?.status === "REJECTED" ? "status-inactive" : "status-pending"}`}><i />{decisionLabel(row.decision)}</span> },
+    {
+      key: "effective_decision",
+      label: "Decisión efectiva",
+      render: (row) => (
+        <div>
+          <span className={`status-pill ${row.effective_decision?.status === "ACCEPTED" ? "status-active" : row.effective_decision?.status === "REJECTED" ? "status-inactive" : "status-pending"}`}><i />{decisionLabel(row.effective_decision)}</span>
+          {row.material_confirmado && (
+            <small className="cell-subtext">
+              Confirmado por Usuario #{row.id_usuario_revision} · {dateTime(row.fecha_revision)}
+            </small>
+          )}
+          {row.corrections?.length > 0 && (
+            <details className="audit-details">
+              <summary>{row.corrections.length} ajuste(s) histórico(s)</summary>
+              {row.corrections.map((correction) => (
+                <p key={correction.id_correccion}><strong>{correction.material_corregido}</strong> · Admin #{correction.id_admin}<small>{correction.motivo}</small><small>{dateTime(correction.fecha_registro)}</small></p>
+              ))}
+            </details>
+          )}
+        </div>
+      ),
+    },
+  ];
+}
 
 export function MachineHistoryPage() {
+  const [reloadHistory, setReloadHistory] = useState(0);
+  const [reloadSessions, setReloadSessions] = useState(0);
+  const [activeSessions, setActiveSessions] = useState([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [sessionsError, setSessionsError] = useState("");
+  const [sessionToRelease, setSessionToRelease] = useState(null);
+  const [releaseReason, setReleaseReason] = useState("");
+  const [releasing, setReleasing] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [feedback, setFeedback] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    setSessionsLoading(true);
+    setSessionsError("");
+    apiRequest("/admin/machine-sessions")
+      .then((result) => { if (active) setActiveSessions(result); })
+      .catch((requestError) => { if (active) setSessionsError(requestError.message); })
+      .finally(() => { if (active) setSessionsLoading(false); });
+    return () => { active = false; };
+  }, [reloadSessions]);
+
+  async function releaseSession(event) {
+    event.preventDefault();
+    if (releaseReason.trim().length < 8) {
+      setFormError("Escribe un motivo de al menos 8 caracteres.");
+      return;
+    }
+    setReleasing(true);
+    setFormError("");
+    try {
+      const released = await apiRequest(`/admin/machine-sessions/${sessionToRelease.id_sesion_maquina}/release`, {
+        method: "POST",
+        body: { motivo: releaseReason.trim() },
+      });
+      setSessionToRelease(null);
+      setReleaseReason("");
+      setFeedback(released.estado === "FINISHED" ? "La sesión de máquina fue liberada." : "La sesión ya había expirado.");
+      setReloadSessions((value) => value + 1);
+    } catch (requestError) {
+      setFormError(requestError.message);
+    } finally {
+      setReleasing(false);
+    }
+  }
+
   return (
-    <HistoryPage
-      eyebrow="TELEMETRÍA DE MÁQUINAS"
-      title="Historial de máquina"
-      description="Consulta inferencias y decisiones registradas por las máquinas."
-      path="/admin/machine-history"
-      columns={machineColumns}
-      filters={[{ name: "maquina", query: "machine_id", label: "ID de máquina", placeholder: "Todas" }]}
-    />
+    <>
+      <PageHeading eyebrow="TELEMETRÍA DE MÁQUINAS" title="Historial de máquina" description="Consulta inferencias, sesiones QR y revisiones confirmadas desde el móvil." />
+      {feedback && <div className="alert alert-info" role="status">{feedback}</div>}
+      {sessionToRelease && (
+        <form className="surface-card editor-card" onSubmit={releaseSession}>
+          <div className="section-title"><div><span className="eyebrow">SESIÓN QR ACTIVA</span><h2>Liberar {sessionToRelease.machine_id}</h2></div><button type="button" className="icon-button" onClick={() => setSessionToRelease(null)} aria-label="Cerrar formulario">×</button></div>
+          <label className="field"><span>Motivo (mínimo 8 caracteres)</span><textarea required minLength={8} maxLength={500} rows="3" value={releaseReason} onChange={(event) => setReleaseReason(event.target.value)} /></label>
+          {formError && <ErrorState message={formError} />}
+          <div className="form-actions"><button type="button" className="button button-secondary" onClick={() => setSessionToRelease(null)}>Cancelar</button><button className="button button-primary" disabled={releasing}>{releasing ? "Liberando…" : "Liberar sesión"}</button></div>
+        </form>
+      )}
+      <section className="surface-card machine-sessions-card">
+        <div className="table-toolbar"><div className="toolbar-copy"><strong>Sesiones QR activas</strong><span>{activeSessions.length} en uso</span></div><button className="button button-quiet button-small" onClick={() => setReloadSessions((value) => value + 1)}>↻ Actualizar</button></div>
+        {sessionsError && <ErrorState message={sessionsError} onRetry={() => setReloadSessions((value) => value + 1)} />}
+        {sessionsLoading ? <LoadingState /> : activeSessions.length === 0 ? <div className="table-empty">No hay sesiones QR activas.</div> : (
+          <div className="active-session-list">{activeSessions.map((item) => (
+            <article className="active-session-row" key={item.id_sesion_maquina}>
+              <span><strong>{item.machine_id}</strong><small>Usuario #{item.id_usuario} · vence {dateTime(item.fecha_expiracion)}</small></span>
+              <button className="button button-secondary button-small" onClick={() => { setSessionToRelease(item); setFormError(""); setFeedback(""); }}>Liberar sesión</button>
+            </article>
+          ))}</div>
+        )}
+      </section>
+      <HistoryPage
+        eyebrow="EVENTOS DE CLASIFICACIÓN"
+        title="Eventos de clasificación"
+        description="Compara la predicción original con la decisión final confirmada por el usuario."
+        path="/admin/machine-history"
+        columns={machineColumns()}
+        filters={machineFilters}
+        reloadTrigger={reloadHistory}
+        showHeading={false}
+      />
+      <p className="machine-history-note">La revisión del móvil conserva la predicción del modelo y registra por separado el material confirmado antes de responder a la máquina. Los ajustes administrativos antiguos se mantienen solo como historial.</p>
+    </>
   );
 }

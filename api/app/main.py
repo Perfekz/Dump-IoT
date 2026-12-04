@@ -1,3 +1,4 @@
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,10 +13,13 @@ from app.routers.categories import router as categories_router
 from app.routers.classifications import router as classifications_router
 from app.routers.history import router as history_router
 from app.routers.machine_history import router as machine_history_router
+from app.routers.machine_sessions import router as machine_sessions_router
+from app.routers.pending_classifications import router as pending_classifications_router
 from app.routers.recycling import router as recycling_router
 from app.routers.rewards import router as rewards_router
 from app.routers.sessions import router as sessions_router
 from app.routers.users import router as users_router
+from app.services.pending_classification_service import pending_classification_store
 from app.validation_errors import translate_validation_errors
 from app.vision.provider import (
     UltralyticsVisionProvider,
@@ -30,7 +34,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         app.state.vision_provider = UltralyticsVisionProvider(Path(model_path))
     else:
         app.state.vision_provider = UnavailableVisionProvider()
-    yield
+
+    async def purge_expired_pending_objects() -> None:
+        while True:
+            await asyncio.sleep(5)
+            pending_classification_store.purge_expired()
+
+    cleanup_task = asyncio.create_task(purge_expired_pending_objects())
+    try:
+        yield
+    finally:
+        cleanup_task.cancel()
+        try:
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
+
 
 app = FastAPI(
     title="API de Dump-IoT",
@@ -47,6 +66,8 @@ app.include_router(recycling_router, prefix="/api/v1")
 app.include_router(history_router, prefix="/api/v1")
 app.include_router(rewards_router, prefix="/api/v1")
 app.include_router(machine_history_router, prefix="/api/v1")
+app.include_router(machine_sessions_router, prefix="/api/v1")
+app.include_router(pending_classifications_router, prefix="/api/v1")
 
 
 @app.exception_handler(RequestValidationError)
