@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Image, StyleSheet, Text, View } from "react-native";
+import { Image, Modal, StyleSheet, Text, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { AppButton, Card, LoadingState, Notice, Page, PageHeading } from "../components/Shared";
+import { apiRequest } from "../services/api";
 import {
   finishMachineSession,
   getCurrentMachineSession,
@@ -24,13 +25,25 @@ function formatExpiry(value) {
   return new Date(value).toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
 }
 
-export default function ScannerScreen({ token, initialMachineId, onMachineLinkHandled }) {
+function hasRecentEmptyChamberReport(session) {
+  if (session?.estado_camara !== "EMPTY" || !session.fecha_estado_camara) return false;
+  const age = Date.now() - new Date(session.fecha_estado_camara).getTime();
+  return age >= 0 && age <= 15000;
+}
+
+export default function ScannerScreen({
+  token,
+  initialMachineId,
+  onMachineLinkHandled,
+  onUserUpdated,
+}) {
   const [permission, requestPermission] = useCameraPermissions();
   const [scannedValue, setScannedValue] = useState("");
   const [machineSession, setMachineSession] = useState(null);
   const [pendingObject, setPendingObject] = useState(null);
   const [pendingImageUri, setPendingImageUri] = useState(null);
   const [pendingImageLoading, setPendingImageLoading] = useState(false);
+  const [availabilityAcknowledged, setAvailabilityAcknowledged] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -69,6 +82,31 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
   }, [initialMachineId, onMachineLinkHandled, reserveMachine]);
 
   useEffect(() => {
+    setAvailabilityAcknowledged(false);
+  }, [machineSession?.id_sesion_maquina, machineSession?.estado_camara]);
+
+  useEffect(() => {
+    if (machineSession?.estado !== "ACTIVE") return undefined;
+    let active = true;
+    const refreshMachineSession = async () => {
+      try {
+        const session = await getCurrentMachineSession(token);
+        if (active) {
+          setMachineSession(session);
+          if (!session) setNotice("La sesión de máquina ya no está activa.");
+        }
+      } catch (requestError) {
+        if (active) setError(requestError.message);
+      }
+    };
+    const interval = setInterval(refreshMachineSession, 2000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [machineSession?.estado, machineSession?.id_sesion_maquina, token]);
+
+  useEffect(() => {
     if (machineSession?.estado !== "ACTIVE") return undefined;
     const remaining = Math.max(0, new Date(machineSession.fecha_expiracion).getTime() - Date.now());
     const timeout = setTimeout(() => {
@@ -80,7 +118,7 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
         .catch((requestError) => setError(requestError.message));
     }, remaining + 500);
     return () => clearTimeout(timeout);
-  }, [machineSession, token]);
+  }, [machineSession?.fecha_expiracion, token]);
 
   useEffect(() => {
     if (!pendingObject || pendingObject.status !== "PENDING") {
@@ -139,7 +177,7 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
       active = false;
       clearInterval(interval);
     };
-  }, [machineSession, token]);
+  }, [machineSession?.estado, machineSession?.id_sesion_maquina, token]);
 
   async function handleBarcode({ data }) {
     setScannedValue(data);
@@ -155,7 +193,7 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
     setSubmitting(true);
     setError("");
     try {
-      const session = await finishMachineSession(
+      await finishMachineSession(
         token,
         machineSession.id_sesion_maquina,
         "Finalizada por el usuario desde la aplicación.",
@@ -163,12 +201,20 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
       setMachineSession(null);
       setPendingObject(null);
       setScannedValue("");
-      setNotice(session.estado === "EXPIRED" ? "La sesión ya había expirado." : "Sesión finalizada.");
+      const profile = await apiRequest("/users/me", { token });
+      onUserUpdated(profile);
+      setNotice(
+        `Sesión finalizada. Saldo actualizado: ${profile.puntos_disponibles} puntos.`,
+      );
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setSubmitting(false);
     }
+  }
+
+  function acknowledgeAvailability() {
+    setAvailabilityAcknowledged(true);
   }
 
   async function confirmMaterial(material) {
@@ -195,14 +241,36 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
     return <Page><LoadingState label="Consultando tu sesión de máquina..." /></Page>;
   }
 
+  const pendingReviewInProgress = Boolean(
+    pendingObject && pendingObject.status !== "COMPLETED",
+  );
+  const chamberReady = hasRecentEmptyChamberReport(machineSession);
+  const availabilityPromptVisible = Boolean(
+    machineSession?.estado === "ACTIVE"
+      && chamberReady
+      && !pendingReviewInProgress
+      && !availabilityAcknowledged,
+  );
+
   return (
     <Page>
-      <PageHeading title="Escanear máquina" subtitle="Escanea el QR fijo de la máquina para reservarla durante 10 minutos." />
+      <PageHeading title="Escanear máquina" subtitle="Escanea el QR fijo de la máquina para reservarla durante 30 minutos." />
       {machineSession?.estado === "ACTIVE" ? (
         <Card>
           <Text style={styles.sectionTitle}>Sesión activa</Text>
           <Text style={styles.body}>Máquina: <Text style={styles.machineId}>{machineSession.machine_id}</Text></Text>
           <Text style={styles.body}>Vence a las {formatExpiry(machineSession.fecha_expiracion)}.</Text>
+          <Text style={styles.body}>
+            {pendingReviewInProgress
+              ? "Esperando que confirmes el objeto antes de continuar."
+              : chamberReady
+                ? "El ESP32 confirma que la cámara está vacía."
+                : machineSession.estado_camara === "OCCUPIED"
+                  ? "La cámara está ocupada; espera a que el ESP32 confirme que quedó vacía."
+                  : machineSession.estado_camara === "EMPTY"
+                    ? "El último aviso de cámara vacía venció; esperando una actualización del ESP32."
+                    : "Esperando que el ESP32 informe el estado de la cámara."}
+          </Text>
           {pendingObject && (
             <View style={styles.reviewCard}>
               <Text style={styles.sectionTitle}>Objeto detectado</Text>
@@ -248,13 +316,14 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
               )}
             </View>
           )}
-          <AppButton
-            onPress={closeSession}
-            title="Finalizar sesión"
-            variant="danger"
-            loading={submitting}
-            disabled={Boolean(pendingObject && pendingObject.status !== "COMPLETED")}
-          />
+          {chamberReady && !pendingReviewInProgress && availabilityAcknowledged ? (
+            <AppButton
+              onPress={closeSession}
+              title="Finalizar sesión y calcular puntos"
+              variant="danger"
+              loading={submitting}
+            />
+          ) : null}
         </Card>
       ) : (
         <>
@@ -286,10 +355,34 @@ export default function ScannerScreen({ token, initialMachineId, onMachineLinkHa
       )}
       {error ? <Notice>{error}</Notice> : null}
       {notice ? <Notice tone="success">{notice}</Notice> : null}
+      <Modal
+        animationType="fade"
+        onRequestClose={acknowledgeAvailability}
+        transparent={false}
+        visible={availabilityPromptVisible}
+      >
+        <View style={styles.availabilityScreen}>
+          <Text style={styles.availabilityTitle}>Cámara vacía</Text>
+          <Text style={styles.availabilityMessage}>
+            El ESP32 confirmó que la cámara está vacía y la máquina puede continuar.
+          </Text>
+          <AppButton
+            onPress={acknowledgeAvailability}
+            title="Insertar siguiente objeto"
+          />
+          <AppButton
+            disabled={!chamberReady || pendingReviewInProgress}
+            loading={submitting}
+            onPress={closeSession}
+            title="Finalizar sesión y calcular puntos"
+            variant="danger"
+          />
+        </View>
+      </Modal>
       <Card>
         <Text style={styles.sectionTitle}>Qué controla esta sesión</Text>
         <Text style={styles.body}>
-          La reserva dura 10 minutos. Durante una revisión, la foto se envía al backend y aparece aquí; confirma el material antes de que la máquina reciba su decisión. Esto es una prueba temporal y no crea transacciones ni asigna puntos.
+          La reserva dura 30 minutos. Cuando llega una foto para revisión, tienes hasta 10 minutos para confirmar el material. Al finalizar la sesión, los objetos aceptados suman los puntos configurados para su categoría.
         </Text>
       </Card>
     </Page>
@@ -307,4 +400,14 @@ const styles = StyleSheet.create({
   reviewCard: { backgroundColor: colors.surface, borderRadius: 14, gap: 12, padding: 14 },
   reviewImage: { alignSelf: "center", backgroundColor: "#101512", borderRadius: 10, height: 220, width: "100%" },
   materialOptions: { gap: 8 },
+  availabilityScreen: {
+    alignItems: "stretch",
+    backgroundColor: colors.background,
+    flex: 1,
+    gap: 18,
+    justifyContent: "center",
+    padding: 24,
+  },
+  availabilityTitle: { color: colors.ink, fontSize: 28, fontWeight: "800", textAlign: "center" },
+  availabilityMessage: { color: colors.muted, fontSize: 17, lineHeight: 25, textAlign: "center" },
 });

@@ -12,7 +12,7 @@ from app.schemas.classification import (
 from app.schemas.pending_classification import MaterialName
 
 
-PENDING_REVIEW_TTL = timedelta(minutes=2)
+PENDING_REVIEW_TTL = timedelta(minutes=10)
 MAX_PENDING_OBJECTS = 10
 
 

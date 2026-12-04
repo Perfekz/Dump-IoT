@@ -1,5 +1,10 @@
 # Avance y pendientes de Dump-IoT
 
+> **Documento histórico:** este informe conserva un corte anterior y sus
+> resúmenes y pendientes no reflejan todos los cambios recientes. Para el
+> estado actual, la ejecución local y las pruebas funcionales, consulta el
+> [contexto técnico del proyecto](contexto-del-proyecto.md).
+
 **Fecha:** 3 de diciembre de 2026
 **Propósito:** dejar constancia del trabajo de backend realizado y organizar
 los pendientes de integración, frontend y uso exclusivo de las máquinas.
@@ -42,7 +47,7 @@ las transacciones.
   completa obtuvo 63 aprobados y 4 fallidos al no poder autenticar contra el
   PostgreSQL local; las pruebas restantes que no requieren esa conexión
   aprobaron.
-- La revisión `20261203_0004` añade sesiones QR de diez minutos y correcciones
+- La revisión `20261203_0004` añade sesiones QR de treinta minutos y correcciones
   administrativas auditadas; su aplicación debe verificarse en cada base
   objetivo.
 
@@ -100,7 +105,7 @@ Los flujos del frontend se implementan por etapas:
   escanearlo o al abrir el deep link.
 - Cada usuario y máquina pueden tener como máximo una sesión activa. La
   migración aplica índices únicos parciales para reforzar la exclusividad.
-- La sesión expira diez minutos después de iniciarse, puede cerrarla su
+- La sesión expira treinta minutos después de iniciarse, puede cerrarla su
   titular y puede liberar una sesión abandonada un administrador dejando un
   motivo.
 - El panel permite corregir una clase no transaccionada con motivo obligatorio.

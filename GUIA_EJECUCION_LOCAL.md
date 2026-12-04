@@ -4,6 +4,9 @@ Esta guía levanta PostgreSQL, la API y el panel administrativo con Docker
 Compose, y ejecuta la app móvil con Expo Go. El panel y la app móvil usan la
 misma API, así que inicia primero los servicios de Docker.
 
+Para el estado actual de los flujos, pruebas de QR/puntos y limitaciones,
+consulta el [contexto técnico del proyecto](docs/contexto-del-proyecto.md).
+
 ## Requisitos
 
 - Docker Desktop instalado y en ejecución.

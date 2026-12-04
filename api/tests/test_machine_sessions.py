@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -12,7 +13,12 @@ from app.main import app
 from app.models.sesion_maquina import SesionMaquina
 from app.models.usuario import Usuario
 from app.security import create_access_token, hash_password
-from app.services.machine_session_service import get_active_session_for_user
+from app.services.machine_session_service import (
+    MachineNotReadyError,
+    finish_machine_session,
+    get_active_session_for_user,
+    report_machine_chamber_state,
+)
 
 
 test_engine = create_engine(
@@ -64,6 +70,8 @@ def teardown_function() -> None:
 
 def test_machine_session_reserves_exclusively_and_owner_can_finish(monkeypatch) -> None:
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
+    monkeypatch.setenv("ALLOW_UNAUTHENTICATED_MACHINES", "true")
+    monkeypatch.delenv("MACHINE_API_KEY", raising=False)
     owner_id, owner_token = create_account()
     other_id, other_token = create_account()
 
@@ -75,6 +83,14 @@ def test_machine_session_reserves_exclusively_and_owner_can_finish(monkeypatch) 
     assert started.status_code == 201
     session_id = started.json()["id_sesion_maquina"]
     assert started.json()["estado"] == "ACTIVE"
+    assert started.json()["estado_camara"] == "UNKNOWN"
+    session_started_at = datetime.fromisoformat(
+        started.json()["fecha_inicio"].replace("Z", "+00:00")
+    )
+    session_expires_at = datetime.fromisoformat(
+        started.json()["fecha_expiracion"].replace("Z", "+00:00")
+    )
+    assert session_expires_at - session_started_at == timedelta(minutes=30)
 
     retry = client.post(
         "/api/v1/machine-sessions",
@@ -100,6 +116,43 @@ def test_machine_session_reserves_exclusively_and_owner_can_finish(monkeypatch) 
     assert other_machine.status_code == 409
     assert other_machine.json()["detail"]["code"] == "USER_HAS_ACTIVE_MACHINE_SESSION"
 
+    machine_status = client.get("/api/v1/machines/RVM-01/session-state")
+    assert machine_status.status_code == 200
+    assert machine_status.json()["estado_sesion"] == "ACTIVE"
+    assert machine_status.json()["id_sesion_maquina"] == session_id
+    assert machine_status.json()["estado_camara"] == "UNKNOWN"
+
+    not_ready = client.post(
+        f"/api/v1/machine-sessions/{session_id}/finish",
+        headers=auth(owner_token),
+        json={},
+    )
+    assert not_ready.status_code == 409
+    assert not_ready.json()["detail"]["code"] == "MACHINE_NOT_READY"
+
+    occupied = client.post(
+        "/api/v1/machines/RVM-01/chamber-state",
+        json={"estado_camara": "OCCUPIED"},
+    )
+    assert occupied.status_code == 200
+    assert occupied.json()["estado_camara"] == "OCCUPIED"
+
+    still_occupied = client.post(
+        f"/api/v1/machine-sessions/{session_id}/finish",
+        headers=auth(owner_token),
+        json={},
+    )
+    assert still_occupied.status_code == 409
+    assert still_occupied.json()["detail"]["code"] == "MACHINE_NOT_READY"
+
+    empty = client.post(
+        "/api/v1/machines/RVM-01/chamber-state",
+        json={"estado_camara": "EMPTY"},
+    )
+    assert empty.status_code == 200
+    assert empty.json()["estado_camara"] == "EMPTY"
+    assert empty.json()["fecha_estado_camara"]
+
     finished = client.post(
         f"/api/v1/machine-sessions/{session_id}/finish",
         headers=auth(owner_token),
@@ -109,6 +162,11 @@ def test_machine_session_reserves_exclusively_and_owner_can_finish(monkeypatch) 
     assert finished.json()["estado"] == "FINISHED"
     assert finished.json()["id_usuario_cierre"] == owner_id
 
+    idle_status = client.get("/api/v1/machines/RVM-01/session-state")
+    assert idle_status.status_code == 200
+    assert idle_status.json()["estado_sesion"] == "IDLE"
+    assert idle_status.json()["id_sesion_maquina"] is None
+
     available = client.post(
         "/api/v1/machine-sessions",
         headers=auth(other_token),
@@ -117,14 +175,14 @@ def test_machine_session_reserves_exclusively_and_owner_can_finish(monkeypatch) 
     assert available.status_code == 201
 
 
-def test_machine_session_expires_after_ten_minutes(monkeypatch) -> None:
+def test_machine_session_expires_after_thirty_minutes(monkeypatch) -> None:
     monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
     user_id, _ = create_account()
     now = datetime.now(timezone.utc)
     expired_session = SesionMaquina(
         machine_id="RVM-01",
         id_usuario=user_id,
-        fecha_inicio=now - timedelta(minutes=11),
+        fecha_inicio=now - timedelta(minutes=31),
         fecha_expiracion=now - timedelta(minutes=1),
         estado="ACTIVE",
     )
@@ -144,6 +202,41 @@ def test_machine_session_expires_after_ten_minutes(monkeypatch) -> None:
             select(SesionMaquina).where(SesionMaquina.estado == "ACTIVE")
         )
         assert active is None
+
+
+def test_empty_chamber_report_expires_for_session_finish(monkeypatch) -> None:
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
+    user_id, _ = create_account()
+    now = datetime.now(timezone.utc)
+    session = SesionMaquina(
+        machine_id="RVM-01",
+        id_usuario=user_id,
+        fecha_inicio=now,
+        fecha_expiracion=now + timedelta(minutes=30),
+        estado="ACTIVE",
+    )
+    with TestSessionLocal() as db:
+        db.add(session)
+        db.commit()
+        session_id = session.id_sesion_maquina
+
+    with TestSessionLocal() as db:
+        report_machine_chamber_state(
+            db,
+            machine_id="RVM-01",
+            chamber_state="EMPTY",
+            now=now,
+        )
+
+    with TestSessionLocal() as db:
+        with pytest.raises(MachineNotReadyError):
+            finish_machine_session(
+                db,
+                session_id=session_id,
+                actor_user_id=user_id,
+                actor_is_admin=False,
+                now=now + timedelta(seconds=16),
+            )
 
 
 def test_admin_can_release_an_abandoned_machine_session(monkeypatch) -> None:

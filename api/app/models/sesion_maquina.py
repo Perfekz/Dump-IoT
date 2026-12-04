@@ -27,6 +27,10 @@ class SesionMaquina(Base):
             "estado IN ('ACTIVE', 'FINISHED', 'EXPIRED')",
             name="ck_sesiones_maquina_estado",
         ),
+        CheckConstraint(
+            "estado_camara IN ('UNKNOWN', 'EMPTY', 'OCCUPIED')",
+            name="ck_sesiones_maquina_estado_camara",
+        ),
         Index(
             "uq_sesiones_maquina_active_machine",
             "machine_id",
@@ -62,6 +66,15 @@ class SesionMaquina(Base):
     fecha_expiracion: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     fecha_fin: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     estado: Mapped[str] = mapped_column(String(16), nullable=False, default="ACTIVE")
+    estado_camara: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="UNKNOWN",
+        server_default="UNKNOWN",
+    )
+    fecha_estado_camara: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     id_usuario_cierre: Mapped[int | None] = mapped_column(
         ForeignKey("usuarios.id_usuario", ondelete="SET NULL")
     )

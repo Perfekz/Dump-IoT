@@ -12,6 +12,7 @@ independientes.
 - `mobile/`, `firmware/`, `hardware/`, `vision/`: componentes del producto.
 - `docs/`: documentación y diagramas.
 - `docker-compose.yml`: servicios locales de PostgreSQL, API y web.
+- [Contexto técnico, estado actual y pruebas funcionales](docs/contexto-del-proyecto.md).
 - [Guía paso a paso para ejecutar el panel y la app móvil](GUIA_EJECUCION_LOCAL.md).
 - [Guía de trabajo para Persona A (backend y datos)](docs/backend-persona-a.md).
 - [Contrato de clasificación Fog](docs/fog-api-contract.md).
@@ -27,7 +28,8 @@ independientes.
 5. API: <http://localhost:8000/health>. Panel: <http://localhost:5173>.
 
 Para todos los pasos, incluidos los de Expo Go y la conexión desde un teléfono,
-consulta la [guía local de ejecución](GUIA_EJECUCION_LOCAL.md).
+consulta la [guía local de ejecución](GUIA_EJECUCION_LOCAL.md) o el
+[contexto técnico completo](docs/contexto-del-proyecto.md).
 
 ## Endpoints del backend
 
@@ -43,6 +45,16 @@ Rutas principales bajo `/api/v1`:
 - `GET/POST /categories`, `PATCH /categories/{id}`: lectura y gestión admin.
 - `POST /anonymous-sessions`: crear una sesión anónima independiente; aún no
   implementa una sesión de usuario iniciada por QR ni reserva una máquina.
+- `POST /machine-sessions`, `GET /machine-sessions/current` y
+  `POST /machine-sessions/{id}/finish`: sesión QR autenticada; al finalizar,
+  requiere cámara vacía reciente y sin revisiones pendientes; las
+  clasificaciones aceptadas generan puntos según la categoría.
+- `GET /machines/{machine_id}/session-state` y
+  `POST /machines/{machine_id}/chamber-state`: consulta y reporte autenticado
+  del estado `EMPTY`/`OCCUPIED` del ESP32.
+- `POST /classifications/pending` y las rutas
+  `/machine-sessions/current/pending-object`: revisión temporal de capturas
+  durante una sesión QR activa.
 - `POST /classifications`: recibe imagen y metadatos, devuelve inferencia y
   decisión provisional; requiere clave de máquina cuando está configurada. El
   modelo de `integration/models/best.pt` se carga al iniciar la API. Este

@@ -53,10 +53,10 @@ export default function HomeScreen({ token, user, onNavigate, onUserUpdated }) {
       </Card>
       <Card>
         <Text style={styles.sectionTitle}>¿Listo para reciclar?</Text>
-        <Text style={styles.body}>Escanea el código QR fijo de una máquina para reservarla durante 10 minutos.</Text>
+        <Text style={styles.body}>Escanea el código QR fijo de una máquina para reservarla durante 30 minutos.</Text>
         <AppButton onPress={() => onNavigate("scanner")} title="Escanear máquina" />
         <Text style={styles.note}>
-          La reserva está disponible. Las clasificaciones y la acreditación de puntos aún no se asocian a esta sesión.
+          Los objetos aceptados durante la sesión suman los puntos configurados para su categoría al finalizarla.
         </Text>
       </Card>
       <View style={styles.sectionHeader}>

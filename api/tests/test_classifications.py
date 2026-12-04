@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from uuid import UUID, uuid4
 
@@ -13,7 +13,9 @@ from sqlalchemy.pool import StaticPool
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import app
+from app.models.categoria_material import CategoriaMaterial
 from app.models.evento_clasificacion import EventoClasificacion
+from app.models.historial_reciclaje import HistorialReciclaje
 from app.models.usuario import Usuario
 from app.routers.classifications import get_vision_provider
 from app.schemas.classification import VisionPrediction
@@ -477,7 +479,7 @@ def test_pending_review_sends_confirmed_result_to_machine(monkeypatch) -> None:
         get_vision_provider,
         lambda: provider,
     )
-    _, token = create_authenticated_user()
+    user_id, token = create_authenticated_user()
     session_response = client.post(
         "/api/v1/machine-sessions",
         headers=user_auth(token),
@@ -485,6 +487,14 @@ def test_pending_review_sends_confirmed_result_to_machine(monkeypatch) -> None:
     )
     assert session_response.status_code == 201
     machine_session_id = session_response.json()["id_sesion_maquina"]
+    with TestSessionLocal() as db:
+        db.add(
+            CategoriaMaterial(
+                nombre_categoria="Lata",
+                puntos_otorgados=15,
+            )
+        )
+        db.commit()
 
     metadata = create_metadata()
     metadata["metal_detected"] = True
@@ -500,6 +510,25 @@ def test_pending_review_sends_confirmed_result_to_machine(monkeypatch) -> None:
     assert submitted.status_code == 202
     pending_id = submitted.json()["pending_id"]
     assert submitted.json()["prediction"]["class_name"] == "BOTELLA_PLASTICA"
+    pending_item = pending_classification_store.get_for_machine(
+        pending_id=UUID(pending_id),
+        machine_id="RVM-01",
+    )
+    assert pending_item.expires_at - pending_item.created_at == timedelta(minutes=10)
+    chamber_report = client.post(
+        "/api/v1/machines/RVM-01/chamber-state",
+        json={"estado_camara": "EMPTY"},
+    )
+    assert chamber_report.status_code == 200
+    premature_finish = client.post(
+        f"/api/v1/machine-sessions/{machine_session_id}/finish",
+        headers=user_auth(token),
+        json={},
+    )
+    assert premature_finish.status_code == 409
+    assert premature_finish.json()["detail"]["code"] == (
+        "PENDING_OBJECT_REVIEW_REQUIRED"
+    )
 
     _, other_token = create_authenticated_user()
     other_session = client.post(
@@ -588,6 +617,76 @@ def test_pending_review_sends_confirmed_result_to_machine(monkeypatch) -> None:
         headers=user_auth(token),
     )
     assert image_after_review.status_code == 410
+
+    rejected_metadata = create_metadata()
+    rejected_metadata["metal_detected"] = False
+    rejected_submission = client.post(
+        "/api/v1/classifications/pending",
+        data={
+            "machine_session_id": machine_session_id,
+            "metadata": json.dumps(rejected_metadata),
+        },
+        files={"image": ("capture.png", image, "image/png")},
+    )
+    assert rejected_submission.status_code == 202
+    rejected_review = client.post(
+        "/api/v1/machine-sessions/current/pending-object/"
+        f"{rejected_submission.json()['pending_id']}/review",
+        headers=user_auth(token),
+        json={"material_confirmado": "LATA"},
+    )
+    assert rejected_review.status_code == 200
+    assert rejected_review.json()["decision_efectiva"]["status"] == "REJECTED"
+
+    chamber_report = client.post(
+        "/api/v1/machines/RVM-01/chamber-state",
+        json={"estado_camara": "EMPTY"},
+    )
+    assert chamber_report.status_code == 200
+
+    finished = client.post(
+        f"/api/v1/machine-sessions/{machine_session_id}/finish",
+        headers=user_auth(token),
+        json={},
+    )
+    assert finished.status_code == 200
+    assert finished.json()["estado"] == "FINISHED"
+    with TestSessionLocal() as db:
+        accepted_event = db.get(EventoClasificacion, UUID(str(metadata["event_id"])))
+        rejected_event = db.get(
+            EventoClasificacion,
+            UUID(str(rejected_metadata["event_id"])),
+        )
+        transaction = db.scalar(
+            select(HistorialReciclaje).where(
+                HistorialReciclaje.id_usuario == user_id
+            )
+        )
+        assert accepted_event is not None
+        assert rejected_event is not None
+        assert transaction is not None
+        assert accepted_event.id_transaccion == transaction.id_transaccion
+        assert rejected_event.id_transaccion is None
+        assert transaction.puntos_totales == 15
+        assert transaction.detalles[0].cantidad_categoria == 1
+        assert transaction.detalles[0].puntos_generados == 15
+        assert db.get(Usuario, user_id).puntos_acumulados == 15
+
+    finish_retry = client.post(
+        f"/api/v1/machine-sessions/{machine_session_id}/finish",
+        headers=user_auth(token),
+        json={},
+    )
+    assert finish_retry.status_code == 200
+    with TestSessionLocal() as db:
+        assert db.get(Usuario, user_id).puntos_acumulados == 15
+        assert len(
+            db.scalars(
+                select(HistorialReciclaje).where(
+                    HistorialReciclaje.id_usuario == user_id
+                )
+            ).all()
+        ) == 1
 
 
 def test_pending_review_requires_active_session_for_matching_machine(monkeypatch) -> None:

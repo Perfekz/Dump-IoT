@@ -6,9 +6,14 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.sesion_maquina import SesionMaquina
+from app.services.recycling_service import (
+    RecyclingValidationError,
+    award_accepted_session_items,
+)
 
 
-SESSION_DURATION = timedelta(minutes=10)
+SESSION_DURATION = timedelta(minutes=30)
+CHAMBER_STATE_MAX_AGE = timedelta(seconds=15)
 
 
 class MachineSessionNotFoundError(LookupError):
@@ -23,6 +28,10 @@ class UserHasActiveMachineSessionError(ValueError):
     pass
 
 
+class MachineNotReadyError(ValueError):
+    pass
+
+
 def _expire_active_sessions(db: Session, now: datetime) -> None:
     result = db.execute(
         update(SesionMaquina)
@@ -31,6 +40,7 @@ def _expire_active_sessions(db: Session, now: datetime) -> None:
             SesionMaquina.fecha_expiracion <= now,
         )
         .values(estado="EXPIRED")
+        .execution_options(synchronize_session=False)
     )
     if result.rowcount:
         db.commit()
@@ -68,6 +78,65 @@ def get_active_machine_session(
             SesionMaquina.estado == "ACTIVE",
         )
     )
+
+
+def get_active_machine_session_for_machine(
+    db: Session,
+    *,
+    machine_id: str,
+    now: datetime | None = None,
+) -> SesionMaquina | None:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    return db.scalar(
+        select(SesionMaquina).where(
+            SesionMaquina.machine_id == machine_id,
+            SesionMaquina.estado == "ACTIVE",
+        )
+    )
+
+
+def report_machine_chamber_state(
+    db: Session,
+    *,
+    machine_id: str,
+    chamber_state: str,
+    now: datetime | None = None,
+) -> SesionMaquina | None:
+    current_time = now or datetime.now(timezone.utc)
+    session = get_active_machine_session_for_machine(
+        db,
+        machine_id=machine_id,
+        now=current_time,
+    )
+    if session is None:
+        return None
+
+    session.estado_camara = chamber_state
+    session.fecha_estado_camara = current_time
+    try:
+        db.commit()
+        db.refresh(session)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+    return session
+
+
+def machine_chamber_is_ready(
+    session: SesionMaquina,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    reported_at = session.fecha_estado_camara
+    if session.estado_camara != "EMPTY" or reported_at is None:
+        return False
+
+    current_time = now or datetime.now(timezone.utc)
+    if reported_at.tzinfo is None:
+        reported_at = reported_at.replace(tzinfo=timezone.utc)
+    age = current_time - reported_at
+    return timedelta(0) <= age <= CHAMBER_STATE_MAX_AGE
 
 
 def start_machine_session(
@@ -155,21 +224,37 @@ def finish_machine_session(
 ) -> SesionMaquina:
     current_time = now or datetime.now(timezone.utc)
     _expire_active_sessions(db, current_time)
-    session = db.get(SesionMaquina, session_id)
+    session = db.scalar(
+        select(SesionMaquina)
+        .where(SesionMaquina.id_sesion_maquina == session_id)
+        .with_for_update()
+    )
     if session is None:
         raise MachineSessionNotFoundError("La sesión de máquina no existe.")
     if session.id_usuario != actor_user_id and not actor_is_admin:
         raise PermissionError("No puedes finalizar la sesión de otra persona.")
-    if session.estado != "ACTIVE":
-        return session
 
-    session.estado = "FINISHED"
-    session.fecha_fin = current_time
-    session.id_usuario_cierre = actor_user_id
-    session.motivo_cierre = reason
+    session_updated = session.estado == "ACTIVE"
+    if session_updated:
+        if not actor_is_admin and not machine_chamber_is_ready(
+            session,
+            now=current_time,
+        ):
+            raise MachineNotReadyError(
+                "La máquina debe reportar la cámara vacía recientemente antes de finalizar."
+            )
+        session.estado = "FINISHED"
+        session.fecha_fin = current_time
+        session.id_usuario_cierre = actor_user_id
+        session.motivo_cierre = reason
     try:
-        db.commit()
-        db.refresh(session)
+        _, transaction_created = award_accepted_session_items(db, session=session)
+        if session_updated or transaction_created:
+            db.commit()
+            db.refresh(session)
+    except RecyclingValidationError:
+        db.rollback()
+        raise
     except SQLAlchemyError:
         db.rollback()
         raise

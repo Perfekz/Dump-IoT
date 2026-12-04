@@ -23,8 +23,22 @@ class MachineSessionResponse(BaseModel):
     fecha_expiracion: datetime
     fecha_fin: datetime | None
     estado: Literal["ACTIVE", "FINISHED", "EXPIRED"]
+    estado_camara: Literal["UNKNOWN", "EMPTY", "OCCUPIED"]
+    fecha_estado_camara: datetime | None
     id_usuario_cierre: int | None
     motivo_cierre: str | None
+
+
+class MachineChamberStateUpdate(BaseModel):
+    estado_camara: Literal["EMPTY", "OCCUPIED"]
+
+
+class MachineRuntimeStatusResponse(BaseModel):
+    machine_id: str
+    estado_sesion: Literal["IDLE", "ACTIVE"]
+    id_sesion_maquina: UUID | None
+    estado_camara: Literal["UNKNOWN", "EMPTY", "OCCUPIED"] | None
+    fecha_estado_camara: datetime | None
 
 
 class MachineSessionFinish(BaseModel):

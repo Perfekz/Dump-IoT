@@ -1,7 +1,7 @@
 # Contrato de integración firmware ↔ Fog API
 
 **Estado:** contrato de prototipo para la demostración  
-**Actualizado:** 3 de diciembre de 2026  
+**Actualizado:** 4 de diciembre de 2026
 **Destinatarios:** equipo de firmware/ESP32 y equipo de backend
 
 Este documento describe cómo el firmware debe enviar una captura y las
@@ -19,13 +19,24 @@ final de la máquina.
   material.
 - El evento, la predicción y la decisión se guardan de forma idempotente por
   `event_id`. El historial administrativo también puede mostrar la decisión.
-- La app y el backend permiten reservar por QR una sesión de diez minutos.
+- La app y el backend permiten reservar por QR una sesión de treinta minutos.
+- El ESP32 puede consultar si la máquina tiene una sesión activa y reportar si
+  la cámara está vacía u ocupada. La app muestra la opción de continuar o
+  finalizar solo cuando recibe un reporte reciente de cámara vacía.
+- Para esta primera integración, `EMPTY` significa que la cámara confirma que
+  no queda ningún objeto y que el mecanismo está en estado seguro para recibir
+  otro. La API no analiza las imágenes de estado; recibe el resultado calculado
+  por el ESP32.
 - La imagen del flujo pendiente se mantiene en memoria del API por un máximo
-  de dos minutos; no es almacenamiento durable y se pierde si el API reinicia.
+  de diez minutos para permitir la confirmación; no es almacenamiento durable
+  y se pierde si el API reinicia.
 - El backend conserva el hash de la imagen para detectar reintentos, pero no
   guarda los bytes de la captura; el firmware debe mantenerlos mientras pueda
   necesitar reintentar el mismo evento.
-- El endpoint **no crea transacciones de reciclaje ni acredita puntos**.
+- El endpoint clásico `POST /api/v1/classifications` no crea transacciones ni
+  acredita puntos. En el flujo QR, al finalizar la sesión se registra una
+  transacción por los objetos aceptados y se aplican los puntos configurados
+  para cada categoría.
 - La sesión anónima existente no representa todavía una sesión de usuario
   iniciada por QR ni reserva una máquina.
 - Los códigos de destino de la respuesta son lógicos. No accionan directamente
@@ -33,25 +44,32 @@ final de la máquina.
 
 ## Secuencia esperada en el ESP32
 
-1. Detectar localmente la presencia de un objeto en la cabina. Si no hay objeto,
-   esperar; no enviar una solicitud.
-2. Obtener una lectura de peso en gramos, el estado inductivo y una captura del
+1. Consultar `GET /api/v1/machines/{machine_id}/session-state` con
+   `X-Machine-Key`. Para el flujo QR, si `estado_sesion` es `IDLE`, esperar sin
+   iniciar un ciclo. Si es `ACTIVE`, conservar `id_sesion_maquina` para enviar
+   capturas. El flujo clásico sin QR sigue siendo independiente.
+2. Detectar localmente la presencia de un objeto en la cabina. Si no hay objeto,
+   reportar `EMPTY` cuando el mecanismo esté seguro y esperar; no clasificar.
+3. Obtener una lectura de peso en gramos, el estado inductivo y una captura del
    mismo objeto.
-3. Crear un UUID nuevo para ese objeto y conservar juntos el UUID, los
+4. Crear un UUID nuevo para ese objeto y conservar juntos el UUID, los
    metadatos y los bytes de la imagen hasta obtener una respuesta definitiva.
-4. Si hay una sesión QR activa para la máquina, enviar la captura al endpoint
-   pendiente e incluir su `machine_session_id`. Si no se usa el flujo QR,
-   puede utilizarse `POST /api/v1/classifications`.
-5. Para el flujo pendiente, guardar el `pending_id` de la respuesta y consultar
+5. Si hay una sesión QR activa para la máquina, enviar la captura al endpoint
+   pendiente e incluir su `machine_session_id`. Si se opera sin sesión QR,
+   puede utilizarse el flujo clásico `POST /api/v1/classifications`.
+6. Para el flujo pendiente, guardar el `pending_id` de la respuesta y consultar
    periódicamente el resultado usando la misma clave de máquina. Mientras el
    resultado sea `PENDING`, no accionar ningún mecanismo.
-6. Cuando el resultado sea `COMPLETED`, interpretar
+7. Cuando el resultado sea `COMPLETED`, interpretar
    `result.decision.status` y `result.decision.destination`. La máquina debe
    mapear los destinos lógicos a sus mecanismos físicos.
-7. Si se pierde una respuesta o hay un error de transporte, cualquier reintento
+8. Si se pierde una respuesta o hay un error de transporte, cualquier reintento
    debe usar el mismo UUID, los mismos valores de metadatos y exactamente los
    mismos bytes de imagen. El tiempo de espera, el número de reintentos y la
    acción física de contingencia todavía deben acordarse con el equipo.
+9. Después de completar la decisión y el movimiento físico, reportar el estado
+   de la cámara. No reportar `EMPTY` antes de que el objeto haya salido y el
+   mecanismo esté listo.
 
 No enviar una captura de nuevo como si fuera el mismo evento después de tomar
 otra foto o cambiar las lecturas. Eso es un evento distinto y requiere un UUID
@@ -99,13 +117,14 @@ Ejemplo del valor de `metadata`:
 | `weight_g` | Peso no negativo en gramos; hasta 3 decimales. No enviar otra unidad. |
 | `metal_detected` | Booleano `true` o `false` leído para ese objeto. `false` no significa “sensor averiado”. |
 | `captured_at` | Fecha y hora ISO 8601 con zona horaria, por ejemplo `-05:00` o `Z`. |
-| `anonymous_session_id` | Entero positivo o `null`; es opcional. Para esta demostración usar `null` mientras no se defina la sesión QR. |
+| `anonymous_session_id` | Entero positivo o `null`; es opcional. En el flujo QR autenticado debe ser `null`; el endpoint clásico puede usar una sesión anónima válida. |
 
-El endpoint no tiene campos para presencia, recipiente lleno ni estado de salud
-de sensores. No inventar esos campos ni sustituir una lectura inválida por cero
-o `false`. Si el firmware no puede obtener las lecturas, debe detener el ciclo
-y tratarlo como una condición operativa local; ese flujo no está definido por
-este contrato.
+El endpoint de clasificación no tiene campos para presencia, recipiente lleno
+ni estado de salud de sensores; la disponibilidad de la cámara se reporta en
+las rutas de estado descritas arriba. No inventar campos de metadatos ni
+sustituir una lectura inválida por cero o `false`. Si el firmware no puede
+obtener las lecturas, debe detener el ciclo y tratarlo como una condición
+operativa local.
 
 En MicroPython se puede serializar el objeto JSON con `ujson.dumps(metadata)`.
 El cliente HTTP debe enviar ese resultado como la parte de texto `metadata` y
@@ -133,6 +152,81 @@ Content-Type: image/jpeg\r\n
 
 El encabezado HTTP debe usar el mismo valor:
 `Content-Type: multipart/form-data; boundary=BOUNDARY`.
+
+## Estado de disponibilidad de la máquina
+
+El ESP32 es la fuente del estado físico. Puede comparar una imagen localmente
+para determinar si la cámara está vacía; la imagen de inspección no se envía a
+la API en esta versión. Los estados permitidos son:
+
+- `OCCUPIED`: hay un objeto en la cámara o el ciclo todavía no terminó.
+- `OCCUPIED` no significa que el recipiente final de reciclaje esté lleno; ese
+  estado no forma parte de este contrato.
+- `EMPTY`: la cámara está vacía y el mecanismo está seguro para recibir el
+  siguiente objeto.
+- `UNKNOWN`: estado inicial de la sesión en la API; el firmware no lo envía.
+
+Antes de comenzar un ciclo, consultar:
+
+```text
+GET {FOG_BASE_URL}/api/v1/machines/{machine_id}/session-state
+X-Machine-Key: {clave de máquina}
+```
+
+Con una sesión activa la respuesta es:
+
+```json
+{
+  "machine_id": "RVM-01",
+  "estado_sesion": "ACTIVE",
+  "id_sesion_maquina": "2e0c0189-2821-4ee2-9fb5-719875c76513",
+  "estado_camara": "UNKNOWN",
+  "fecha_estado_camara": null
+}
+```
+
+Sin sesión activa, la API responde `estado_sesion: "IDLE"` y los tres campos de
+sesión/estado de cámara son `null`. El ESP32 debe esperar y no aceptar un nuevo
+objeto cuando la sesión está `IDLE`.
+
+Para reportar un cambio o mantener vigente el estado, enviar:
+
+```text
+POST {FOG_BASE_URL}/api/v1/machines/{machine_id}/chamber-state
+Content-Type: application/json
+X-Machine-Key: {clave de máquina}
+```
+
+```json
+{"estado_camara":"EMPTY"}
+```
+
+También se admite `{"estado_camara":"OCCUPIED"}`. La respuesta incluye el ID de
+sesión activa y la marca de tiempo asignada por el servidor. Si no hay sesión
+activa, la API responde `409 MACHINE_SESSION_NOT_ACTIVE`.
+
+Como valor inicial para integración, el firmware debe enviar el estado cuando
+cambie y repetirlo cada **5 segundos** mientras la sesión permanezca activa.
+La API y la app consideran utilizable `EMPTY` solo durante **15 segundos**
+desde el último reporte; después la app vuelve a esperar. Estos intervalos son
+parámetros provisionales para acordar y probar con Erick y el equipo de
+firmware. La marca de tiempo la genera el servidor, no el reloj del ESP32.
+
+La app consulta su sesión cada dos segundos. Cuando observa un `EMPTY` reciente
+y no hay una revisión humana pendiente, presenta una pantalla completa con
+**Insertar siguiente objeto** y **Finalizar sesión y calcular puntos**. El
+primer botón solo cierra el aviso: el ESP32 detecta la inserción mediante sus
+propios sensores/cámara. Al reportar `OCCUPIED`, la app espera; al volver a
+`EMPTY`, muestra el aviso de nuevo. El cierre de sesión desde la app se rechaza
+con `409 MACHINE_NOT_READY` si el último estado no es `EMPTY` reciente. El
+servidor también rechaza el cierre con `409 PENDING_OBJECT_REVIEW_REQUIRED`
+mientras haya una revisión pendiente. El administrador conserva la liberación
+manual de emergencia.
+
+Después de que el usuario finalice, el ESP32 debe volver a consultar
+`session-state`; si recibe `IDLE`, no debe iniciar otro ciclo. Al cerrar la
+sesión, el backend registra la transacción y calcula los puntos de los objetos
+aceptados.
 
 ## Respuesta HTTP 200
 
@@ -214,6 +308,9 @@ El cuerpo de error usa `detail.code` y `detail.message`; algunas respuestas
 | `502 VISION_INFERENCE_FAILED` / `VISION_RESULT_IMAGE_MISMATCH` | No hay decisión utilizable; informar fallo operativo y reintentar solo con la misma captura. |
 | `503 VISION_UNAVAILABLE` | El proveedor Fog no está disponible. |
 | `503 MACHINE_AUTH_NOT_CONFIGURED` | La API no tiene autenticación de máquina configurada. |
+| `409 MACHINE_SESSION_NOT_ACTIVE` | No hay una sesión QR activa para reportar el estado de cámara. |
+| `409 MACHINE_NOT_READY` | El último estado no confirma cámara vacía reciente; no finalizar desde la app ni aceptar el siguiente objeto. |
+| `409 PENDING_OBJECT_REVIEW_REQUIRED` | Hay una captura pendiente de confirmación; no finalizar hasta completar o dejar expirar la revisión. |
 | `500 PERSISTENCE_ERROR` | No se pudo recuperar o guardar el evento; un reintento debe conservar el mismo UUID y cuerpo. |
 
 ## Idempotencia y protección de la máquina
@@ -243,7 +340,7 @@ La app reserva una máquina mediante un QR fijo con formato
 `dumpiot://machine/{machine_id}`. Para usuarios autenticados, la API ofrece
 `GET /api/v1/machine-sessions/current`, `POST /api/v1/machine-sessions` y
 `POST /api/v1/machine-sessions/{session_id}/finish`; las sesiones expiran a
-los diez minutos. El panel puede liberar sesiones abandonadas mediante
+los treinta minutos. El panel puede liberar sesiones abandonadas mediante
 `GET /api/v1/admin/machine-sessions` y
 `POST /api/v1/admin/machine-sessions/{session_id}/release`.
 
@@ -276,21 +373,24 @@ endpoints:
    contiene el contrato normal de clasificación, con la predicción original y
    la decisión efectiva.
 
-El tiempo máximo de espera es dos minutos. Un objeto expirado devuelve
-`410 PENDING_OBJECT_EXPIRED`; no debe tratarse como rechazo ni como permiso
-para aceptar el objeto. Si no llega la confirmación, el firmware debe mantener
-el mecanismo en estado seguro y descartar el ciclo según la contingencia física
-que acuerde el equipo. La revisión no crea transacciones ni asigna puntos.
+El tiempo máximo de espera para confirmar la imagen es diez minutos. Un objeto
+expirado devuelve `410 PENDING_OBJECT_EXPIRED`; no debe tratarse como rechazo
+ni como permiso para aceptar el objeto. Si no llega la confirmación, el
+firmware debe mantener el mecanismo en estado seguro y descartar el ciclo según
+la contingencia física que acuerde el equipo. Al finalizar la sesión QR, solo
+las decisiones efectivas `ACCEPTED` generan puntos; los puntos por objeto salen
+de `categorias_material.puntos_otorgados`. Rechazos, resultados inconclusos y
+revisiones sin confirmar no generan puntos.
 
 Este almacenamiento temporal es por proceso y solo sirve para un prototipo de
 una instancia. No desplegar varias réplicas esperando que compartan la cola;
 una siguiente versión necesitaría un almacén compartido y seguro.
 
-Aunque existe `POST /api/v1/recycling/transactions`, no está enlazado a la
-decisión persistida de clasificación ni garantiza idempotencia por
-`event_id`. **Firmware no debe llamar ese endpoint ni enviar puntos.** La
-integración de decisiones aceptadas con identidad, categoría, transacción
-atómica y puntos queda pendiente del backend.
+Aunque existe `POST /api/v1/recycling/transactions`, firmware no debe llamar
+ese endpoint ni enviar puntos. En el flujo QR, el backend enlaza las decisiones
+efectivas aceptadas con la identidad, categoría y transacción al finalizar la
+sesión, y evita duplicar la acreditación al reintentar el cierre. La ruta
+clásica `POST /api/v1/classifications` sigue sin acreditar puntos.
 
 ## Pendientes antes de una prueba física completa
 
@@ -304,3 +404,6 @@ atómica y puntos queda pendiente del backend.
    actuadores, incluidos los estados físicos de error y la pérdida de conexión.
 5. Probar en la máquina los casos aceptados, rechazados, inconclusos, errores
    HTTP y reintentos idempotentes.
+6. Confirmar con Erick que la comparación de imagen distingue `EMPTY` de
+   `OCCUPIED`, y ajustar la frecuencia de reporte y el límite de frescura de
+   quince segundos con mediciones reales.

@@ -205,6 +205,7 @@ function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachin
           <ScannerScreen
             initialMachineId={initialMachineId}
             onMachineLinkHandled={onMachineLinkHandled}
+            onUserUpdated={onUserUpdated}
             token={session.token}
           />
         ) : null}
