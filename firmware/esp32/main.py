@@ -7,25 +7,21 @@ import urandom
 import gc
 import camera
 from machine import Pin, PWM
+from firmware_config import (
+    WIFI_SSID,
+    WIFI_PASSWORD,
+    FOG_BASE_URL,
+    MACHINE_ID,
+    MACHINE_API_KEY,
+)
  
 # ==============================================================================
 # 1. CONFIGURACIÓN DE RED Y API (Ajustar antes de subir a la placa)
 # ==============================================================================
-WIFI_SSID = "POCO X8 Pro"
-WIFI_PASSWORD = "Aa123456"
- 
-# IP LAN o dominio del servidor Fog (nunca usar localhost desde la ESP32)
-FOG_BASE_URL = "http://10.177.251.7:8000"
-MACHINE_ID = "RVM-01"
-MACHINE_API_KEY = "clave-local-prueba-123"  # Debe coincidir con MACHINE_API_KEY en .env
- 
 # Modo de operación:
 # True  -> Flujo QR completo (session-state, chamber-state, /classifications/pending + revisión en app)
 # False -> Flujo clásico inmediato (/classifications sin sesión QR)
 USE_QR_SESSION = True
- 
-# Desfase horario ISO 8601 (ej. "-05:00" para Panamá/Bogotá/Lima)
-TIMEZONE_OFFSET = "-05:00"
  
 # ==============================================================================
 # 2. PINES DEL HARDWARE (Según esquema Dumpy+ conexiones.html)
@@ -56,9 +52,10 @@ VEL_US_S2 = 200
  
 # Tiempos de contrato API (segundos)
 INTERVALO_HEARTBEAT_S = 5   # Reporte periódico de EMPTY/OCCUPIED (validez 15 s en backend)
-POLL_SESSION_S = 3          # Espera entre consultas cuando sesión está IDLE
+POLL_SESSION_S = 3          # Consulta periódica; además se revalida antes de iniciar cada ciclo
 POLL_PENDING_S = 2          # Espera entre consultas mientras usuario confirma en app
 TIMEOUT_PENDING_S = 600     # 10 minutos máximo de espera de revisión humana
+TIMEOUT_CABINA_VACIA_S = 120
 MAX_REINTENTOS_HTTP = 3
  
 # ==============================================================================
@@ -236,16 +233,20 @@ def sincronizar_hora():
     try:
         import ntptime
         ntptime.settime()
+        if utime.gmtime()[0] < 2025:
+            raise RuntimeError("NTP no estableció una fecha válida")
         print("[NTP] Hora UTC sincronizada")
+        return True
     except Exception as e:
         print("[NTP] Aviso: no se pudo sincronizar NTP:", e)
+        return False
  
 def obtener_iso8601():
-    # Si NTP sincronizó, utime.gmtime() devuelve fecha real; si no, fallback válido
     tm = utime.gmtime()
-    anio = tm[0] if tm[0] >= 2026 else 2026
+    if tm[0] < 2025:
+        raise RuntimeError("Reloj sin sincronizar; no se puede crear captured_at")
     return "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}{}".format(
-        anio, tm[1], tm[2], tm[3], tm[4], tm[5], TIMEZONE_OFFSET
+        tm[0], tm[1], tm[2], tm[3], tm[4], tm[5], "Z"
     )
  
 def generar_uuid_v4():
@@ -389,6 +390,15 @@ def api_post_chamber_state(estado_camara):
     if code != 200:
         raise RuntimeError("Error chamber-state HTTP {}: {}".format(code, data))
     return data
+
+def api_get_active_session_id():
+    data = api_get_session_state()
+    if data.get("estado_sesion") != "ACTIVE":
+        return None
+    session_id = data.get("id_sesion_maquina")
+    if not session_id:
+        raise RuntimeError("session-state ACTIVE sin id_sesion_maquina")
+    return session_id
  
 def build_multipart_chunks(boundary, metadata_json_str, image_bytes, machine_session_id=None):
     chunks = []
@@ -413,6 +423,9 @@ def build_multipart_chunks(boundary, metadata_json_str, image_bytes, machine_ses
     chunks.append("\r\n--{}--\r\n".format(boundary))
     return chunks
  
+class ErrorClasificacionNoConfirmada(Exception):
+    pass
+
 def api_enviar_clasificacion(metadata_dict, image_bytes, machine_session_id=None):
     """
     Envía con reintentos idempotentes (conservando mismo event_id, metadata e imagen).
@@ -436,23 +449,31 @@ def api_enviar_clasificacion(metadata_dict, image_bytes, machine_session_id=None
             code, data = http_request("POST", endpoint, headers=headers, body_chunks=chunks, timeout=25)
             if code in (200, 202):
                 return code, data
-            # Errores no recuperables reintentando el mismo payload
-            if code in (401, 409, 413, 415, 422):
-                raise RuntimeError("Error HTTP {} no recuperable: {}".format(code, data))
+            if 400 <= code < 500:
+                raise ErrorClasificacionNoConfirmada(
+                    "Error HTTP {} no recuperable: {}".format(code, data)
+                )
             ultimo_error = RuntimeError("HTTP {}: {}".format(code, data))
+        except ErrorClasificacionNoConfirmada:
+            raise
         except Exception as e:
             ultimo_error = e
             print("[API] Fallo en intento {}: {}".format(intento, e))
             utime.sleep(2)
  
-    raise ultimo_error
- 
-def api_esperar_revision_pending(pending_id):
+    raise ErrorClasificacionNoConfirmada(
+        "No se pudo confirmar la clasificación tras {} intentos: {}".format(
+            MAX_REINTENTOS_HTTP, ultimo_error
+        )
+    )
+
+def api_esperar_revision_pending(pending_id, machine_session_id=None):
     """
     Consulta periódicamente GET /api/v1/classifications/pending/{pending_id}?machine_id=...
     hasta que status == COMPLETED o expire (410 / timeout).
     """
     t_inicio = utime.time()
+    ultimo_heartbeat_ms = utime.ticks_ms()
     path = "/api/v1/classifications/pending/{}?machine_id={}".format(pending_id, MACHINE_ID)
  
     while (utime.time() - t_inicio) < TIMEOUT_PENDING_S:
@@ -471,6 +492,16 @@ def api_esperar_revision_pending(pending_id):
         except Exception as e:
             print("[API] Error de red consultando pending:", e)
  
+        ahora_ms = utime.ticks_ms()
+        if machine_session_id and utime.ticks_diff(ahora_ms, ultimo_heartbeat_ms) >= INTERVALO_HEARTBEAT_S * 1000:
+            try:
+                respuesta = api_post_chamber_state("OCCUPIED")
+                if respuesta is None:
+                    print("[API] La sesión terminó antes del heartbeat OCCUPIED.")
+            except Exception as e:
+                print("[API] No se pudo enviar heartbeat OCCUPIED:", e)
+            ultimo_heartbeat_ms = ahora_ms
+
         utime.sleep(POLL_PENDING_S)
  
     print("[API] Timeout esperando revisión humana.")
@@ -491,33 +522,60 @@ def leer_inductivo():
         utime.sleep_ms(10)
     return activos >= 3
  
-def esperar_objeto_estable(balanza):
+def leer_estado_objeto(balanza):
     """
-    Espera a que se deposite un objeto (> PESO_DETECTAR_G) y su peso se estabilice.
-    Devuelve el peso estabilizado en gramos, o None si el objeto fue retirado.
+    Devuelve (ocupada, peso_estable). Un peso inestable sobre el umbral se
+    considera ocupado, pero no se clasifica hasta que se estabilice.
     """
     p1 = balanza.leer_gramos(5)
     if p1 < PESO_DETECTAR_G:
-        return None
+        return False, None
  
     utime.sleep_ms(450)
     p2 = balanza.leer_gramos(7)
     if p2 < PESO_DETECTAR_G:
-        return None
+        return False, None
  
     if abs(p2 - p1) <= TOLERANCIA_ESTABLE_G:
-        return round((p1 + p2) / 2.0, 3)
+        return True, round((p1 + p2) / 2.0, 3)
  
-    return None
+    return True, None
+
+class ErrorEstadoSeguro(Exception):
+    pass
  
-def esperar_cabina_vacia(balanza):
+def esperar_cabina_vacia(balanza, machine_session_id=None):
+    inicio_ms = utime.ticks_ms()
+    ultimo_heartbeat_ms = inicio_ms
+    if machine_session_id:
+        try:
+            respuesta = api_post_chamber_state("OCCUPIED")
+            if respuesta is None:
+                print("[API] La sesión terminó antes del heartbeat OCCUPIED.")
+        except Exception as e:
+            print("[API] No se pudo enviar heartbeat OCCUPIED:", e)
+
     while True:
         try:
             peso = balanza.leer_gramos(5)
-            if peso < PESO_DETECTAR_G:
-                return
-        except Exception:
-            pass
+        except Exception as e:
+            raise ErrorEstadoSeguro("Falló el HX711 al verificar la cabina: {}".format(e))
+        if peso < PESO_DETECTAR_G:
+            return
+
+        ahora_ms = utime.ticks_ms()
+        if utime.ticks_diff(ahora_ms, inicio_ms) >= TIMEOUT_CABINA_VACIA_S * 1000:
+            raise ErrorEstadoSeguro(
+                "La cabina no quedó vacía dentro de {} segundos".format(TIMEOUT_CABINA_VACIA_S)
+            )
+        if machine_session_id and utime.ticks_diff(ahora_ms, ultimo_heartbeat_ms) >= INTERVALO_HEARTBEAT_S * 1000:
+            try:
+                respuesta = api_post_chamber_state("OCCUPIED")
+                if respuesta is None:
+                    print("[API] La sesión terminó antes del heartbeat OCCUPIED.")
+            except Exception as e:
+                print("[API] No se pudo enviar heartbeat OCCUPIED:", e)
+            ultimo_heartbeat_ms = ahora_ms
         utime.sleep_ms(300)
  
 # ==============================================================================
@@ -537,44 +595,114 @@ def main():
     print("[CAM] Cámara inicializada.")
  
     conectar_wifi()
-    sincronizar_hora()
- 
-    ultimo_heartbeat = 0
-    estado_camara_actual = "EMPTY"
+    if not sincronizar_hora():
+        detener_servos()
+        raise RuntimeError("No se inicia la máquina sin una hora UTC sincronizada")
+
+    if FOG_BASE_URL.startswith("http://"):
+        print("[SEGURIDAD] HTTP sin cifrado: usar solo en una red local controlada.")
+
+    session_id = None
+    sesion_activa = not USE_QR_SESSION
+    siguiente_consulta_sesion_ms = utime.ticks_ms()
+    ultimo_heartbeat_camara_ms = 0
+    estado_camara_actual = "UNKNOWN"
  
     while True:
         try:
             gc.collect()
-            session_id = None
+            consulta_sesion_en_esta_vuelta = False
  
-            # 1. Verificar sesión QR si está habilitado
+            # Consultar periódicamente, no en cada vuelta de lectura del HX711.
             if USE_QR_SESSION:
-                st = api_get_session_state()
-                if st.get("estado_sesion") != "ACTIVE":
+                ahora_ms = utime.ticks_ms()
+                if utime.ticks_diff(ahora_ms, siguiente_consulta_sesion_ms) >= 0:
+                    nuevo_session_id = api_get_active_session_id()
+                    consulta_sesion_en_esta_vuelta = True
+                    siguiente_consulta_sesion_ms = utime.ticks_add(
+                        ahora_ms, POLL_SESSION_S * 1000
+                    )
+                    if nuevo_session_id != session_id:
+                        estado_camara_actual = "UNKNOWN"
+                        ultimo_heartbeat_camara_ms = 0
+                    session_id = nuevo_session_id
+                    sesion_activa = session_id is not None
+
+                if not sesion_activa:
                     print("[SESION] Máquina en IDLE. Esperando reserva QR...")
                     utime.sleep(POLL_SESSION_S)
                     continue
  
-                session_id = st.get("id_sesion_maquina")
- 
-                # Reportar estado EMPTY periódicamente cada 5 s (contrato: frescura < 15 s)
-                ahora = utime.time()
-                if (ahora - ultimo_heartbeat) >= INTERVALO_HEARTBEAT_S:
-                    api_post_chamber_state("EMPTY")
-                    ultimo_heartbeat = ahora
- 
-            # 2. Detectar presencia local en la cabina
-            peso_g = esperar_objeto_estable(balanza)
-            if peso_g is None:
+            # 2. Detectar presencia local. Mientras no haya sesión QR, no se acepta nada.
+            ocupada, peso_g = leer_estado_objeto(balanza)
+            if not ocupada:
+                if USE_QR_SESSION:
+                    ahora_ms = utime.ticks_ms()
+                    heartbeat_vencido = (
+                        utime.ticks_diff(ahora_ms, ultimo_heartbeat_camara_ms)
+                        >= INTERVALO_HEARTBEAT_S * 1000
+                    )
+                    if estado_camara_actual != "EMPTY" or heartbeat_vencido:
+                        respuesta = api_post_chamber_state("EMPTY")
+                        if respuesta is None:
+                            session_id = None
+                            sesion_activa = False
+                            siguiente_consulta_sesion_ms = utime.ticks_ms()
+                            estado_camara_actual = "UNKNOWN"
+                            continue
+                        estado_camara_actual = "EMPTY"
+                        ultimo_heartbeat_camara_ms = ahora_ms
                 utime.sleep_ms(200)
                 continue
  
+            if USE_QR_SESSION:
+                ahora_ms = utime.ticks_ms()
+                heartbeat_vencido = (
+                    utime.ticks_diff(ahora_ms, ultimo_heartbeat_camara_ms)
+                    >= INTERVALO_HEARTBEAT_S * 1000
+                )
+                if estado_camara_actual != "OCCUPIED" or heartbeat_vencido:
+                    respuesta = api_post_chamber_state("OCCUPIED")
+                    if respuesta is None:
+                        session_id = None
+                        sesion_activa = False
+                        siguiente_consulta_sesion_ms = utime.ticks_ms()
+                        estado_camara_actual = "UNKNOWN"
+                        continue
+                    estado_camara_actual = "OCCUPIED"
+                    ultimo_heartbeat_camara_ms = ahora_ms
+
+            if peso_g is None:
+                utime.sleep_ms(200)
+                continue
+
+            # Revalidar la sesión inmediatamente antes de iniciar un ciclo físico.
+            if USE_QR_SESSION and not consulta_sesion_en_esta_vuelta:
+                nuevo_session_id = api_get_active_session_id()
+                siguiente_consulta_sesion_ms = utime.ticks_add(
+                    utime.ticks_ms(), POLL_SESSION_S * 1000
+                )
+                if nuevo_session_id is None:
+                    session_id = None
+                    sesion_activa = False
+                    estado_camara_actual = "UNKNOWN"
+                    continue
+                if nuevo_session_id != session_id:
+                    session_id = nuevo_session_id
+                    estado_camara_actual = "UNKNOWN"
+                    ultimo_heartbeat_camara_ms = 0
+                    respuesta = api_post_chamber_state("OCCUPIED")
+                    if respuesta is None:
+                        session_id = None
+                        sesion_activa = False
+                        siguiente_consulta_sesion_ms = utime.ticks_ms()
+                        estado_camara_actual = "UNKNOWN"
+                        continue
+                    estado_camara_actual = "OCCUPIED"
+                    ultimo_heartbeat_camara_ms = utime.ticks_ms()
+                sesion_activa = True
+
             print("\n[CICLO] Objeto detectado! Peso:", peso_g, "g")
- 
-            # Reportar OCCUPIED inmediatamente antes de clasificar/accionar
-            if USE_QR_SESSION and session_id:
-                api_post_chamber_state("OCCUPIED")
-                estado_camara_actual = "OCCUPIED"
  
             # 3. Leer sensor inductivo y capturar foto del mismo objeto
             metal = leer_inductivo()
@@ -610,7 +738,7 @@ def main():
             if USE_QR_SESSION and session_id:
                 pending_id = resp_data.get("pending_id")
                 print("[API] Objeto en revisión pendiente. pending_id:", pending_id)
-                resultado_final = api_esperar_revision_pending(pending_id)
+                resultado_final = api_esperar_revision_pending(pending_id, session_id)
             else:
                 resultado_final = resp_data
  
@@ -625,16 +753,30 @@ def main():
  
             # 8. Confirmar físicamente que la cabina quedó vacía antes de reportar EMPTY
             print("[CICLO] Verificando que la cabina esté vacía...")
-            esperar_cabina_vacia(balanza)
+            esperar_cabina_vacia(balanza, session_id if USE_QR_SESSION else None)
             utime.sleep_ms(400)
  
             if USE_QR_SESSION and session_id:
-                api_post_chamber_state("EMPTY")
+                respuesta = api_post_chamber_state("EMPTY")
+                if respuesta is None:
+                    session_id = None
+                    sesion_activa = False
+                    siguiente_consulta_sesion_ms = utime.ticks_ms()
+                    estado_camara_actual = "UNKNOWN"
+                    continue
                 estado_camara_actual = "EMPTY"
-                ultimo_heartbeat = utime.time()
+                ultimo_heartbeat_camara_ms = utime.ticks_ms()
  
             print("[CICLO] Ciclo finalizado. Listo para siguiente objeto.\n")
  
+        except ErrorEstadoSeguro as e:
+            print("[FALLO SEGURO]", e)
+            detener_servos()
+            raise
+        except ErrorClasificacionNoConfirmada as e:
+            print("[FALLO SEGURO] Clasificación no confirmada; se detiene para evitar duplicados:", e)
+            detener_servos()
+            raise
         except Exception as e:
             print("[ERROR LOOP]", e)
             detener_servos()

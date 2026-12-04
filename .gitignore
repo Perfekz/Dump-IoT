@@ -8,3 +8,4 @@ node_modules/
 .expo/
 dist/
 *.log
+/firmware/esp32/firmware_config.py

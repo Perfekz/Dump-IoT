@@ -27,12 +27,34 @@ final de la máquina.
   no queda ningún objeto y que el mecanismo está en estado seguro para recibir
   otro. La API no analiza las imágenes de estado; recibe el resultado calculado
   por el ESP32.
+- En el firmware actual, la detección de presencia todavía depende del HX711 y
+  del umbral de peso. El módulo de comparación visual anunciado por Erick aún
+  no está integrado; por tanto, un reporte `EMPTY` de esta versión no demuestra
+  que se haya comprobado la imagen de la cámara.
 - La imagen del flujo pendiente se mantiene en memoria del API por un máximo
   de diez minutos para permitir la confirmación; no es almacenamiento durable
   y se pierde si el API reinicia.
 - El backend conserva el hash de la imagen para detectar reintentos, pero no
   guarda los bytes de la captura; el firmware debe mantenerlos mientras pueda
   necesitar reintentar el mismo evento.
+
+## Configuración local del ESP32
+
+La configuración local vive en `firmware/esp32/firmware_config.py`, archivo
+ignorado por Git. Para prepararla, copia
+`firmware/esp32/firmware_config.example.py` con ese nombre y completa la red
+Wi-Fi, la URL accesible de Fog, el ID de máquina y la clave. Sube ese archivo a
+la placa junto con `main.py`. No uses `localhost`: el ESP32 debe poder alcanzar
+esa dirección desde su red.
+
+El firmware avisa si la URL usa HTTP sin cifrado; ese modo es solo para una red
+local controlada. Si los valores que antes estaban escritos en `main.py` eran
+reales, cámbialos: quitarlos del archivo actual no los elimina del historial de
+Git.
+
+`captured_at` se emite en UTC (`Z`). El firmware requiere que NTP sincronice el
+reloj antes de iniciar; si falla, se detiene en vez de enviar una fecha
+inventada.
 - El endpoint clásico `POST /api/v1/classifications` no crea transacciones ni
   acredita puntos. En el flujo QR, al finalizar la sesión se registra una
   transacción por los objetos aceptados y se aplican los puntos configurados
@@ -188,6 +210,10 @@ Con una sesión activa la respuesta es:
 Sin sesión activa, la API responde `estado_sesion: "IDLE"` y los tres campos de
 sesión/estado de cámara son `null`. El ESP32 debe esperar y no aceptar un nuevo
 objeto cuando la sesión está `IDLE`.
+
+El firmware consulta el estado de sesión cada tres segundos mientras espera y
+vuelve a consultarlo antes de iniciar un ciclo físico. Las lecturas locales del
+sensor entre consultas no deben generar GET adicionales.
 
 Para reportar un cambio o mantener vigente el estado, enviar:
 
