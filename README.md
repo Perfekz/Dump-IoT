@@ -96,13 +96,20 @@ npm install
 npm start
 ```
 
-En la ejecución local, configura `EXPO_PUBLIC_API_URL` en `.env`. En un
+En la ejecución local, configura `EXPO_PUBLIC_API_URL` en `mobile/.env`. En un
 dispositivo físico usa la IP de la computadora en la red local (no
 `localhost`); en el emulador Android usa `10.0.2.2` para acceder al host. Por
 ejemplo, para un teléfono:
 
 ```dotenv
 EXPO_PUBLIC_API_URL=http://192.168.1.100:8000
+```
+
+Expo detecta automáticamente el host al iniciar con `--lan`. Si necesitas
+definirlo manualmente, pon esta variable en `mobile/.env.local` (no en
+`mobile/.env`):
+
+```dotenv
 REACT_NATIVE_PACKAGER_HOSTNAME=192.168.1.100
 ```
 

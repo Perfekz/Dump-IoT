@@ -94,6 +94,13 @@ del administrador que creaste. La documentación interactiva de la API está en
 
    ```dotenv
    EXPO_PUBLIC_API_URL=http://192.168.0.17:8000
+   ```
+
+   Expo detecta automáticamente el host al iniciar con `--lan`. Si necesitas
+   fijarlo manualmente, configura esta variable en `mobile/.env.local`, no en
+   `mobile/.env`:
+
+   ```dotenv
    REACT_NATIVE_PACKAGER_HOSTNAME=192.168.0.17
    ```
 

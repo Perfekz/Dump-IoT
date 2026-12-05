@@ -174,11 +174,17 @@ Wi-Fi o al mismo hotspot.
    ipconfig
    ```
 
-2. En `mobile/.env` y/o `mobile/.env.local`, configura las variables con la IP
-   actual del PC. Si están repartidas entre ambos archivos, actualiza ambos:
+2. En `mobile/.env`, configura la URL de la API con la IP actual del PC. Para
+   fijar manualmente el host de Metro, usa `mobile/.env.local`; Expo detecta el
+   host automáticamente con `--lan`:
 
    ```dotenv
    EXPO_PUBLIC_API_URL=http://<IP-DEL-PC>:8000
+   ```
+
+   Solo si necesitas fijar el host de Metro:
+
+   ```dotenv
    REACT_NATIVE_PACKAGER_HOSTNAME=<IP-DEL-PC>
    ```
 
