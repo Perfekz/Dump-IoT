@@ -2,8 +2,8 @@
 
 **Actualizado:** 4 de diciembre de 2026  
 **Código:** `api/app/vision/cabin/`  
-**Autor del algoritmo:** Erick Hou (prototipo inicial en `api/cabin_detection/`,
-ahora integrado en la API)
+**Origen del algoritmo:** prototipo previo ya integrado en
+`api/app/vision/cabin/`.
 
 ## 1. Qué hace
 

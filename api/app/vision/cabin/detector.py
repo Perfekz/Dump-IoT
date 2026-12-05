@@ -4,9 +4,9 @@ Compara cada captura contra todas las fotografías de la cabina vacía y usa la
 referencia más parecida. Si el porcentaje de píxeles distintos alcanza el
 umbral configurado, la cabina se considera ocupada.
 
-El algoritmo y los valores por defecto provienen del prototipo inicial
-(``api/cabin_detection`` en versiones anteriores). No identifica materiales:
-solo responde si hay algo en la cabina.
+El algoritmo y los valores por defecto provienen del prototipo previo ya
+integrado en este módulo. No identifica materiales: solo responde si hay algo
+en la cabina.
 """
 
 from __future__ import annotations

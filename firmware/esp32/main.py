@@ -36,7 +36,7 @@ USE_QR_SESSION = True
 #          con la configuración por defecto de la API.
 # False -> solo balanza (POST chamber-state EMPTY). Solo para pruebas sin
 #          cámara calibrada; la API debe tener CHAMBER_EMPTY_REQUIRES_CAMERA=false.
-USAR_CAMARA_PARA_VACIO = True
+USAR_CAMARA_PARA_VACIO = True # Falta probar con las nuevas referencias de cabina vacía y la cámara calibrada.
 # ==============================================================================
 # 2. PINES DEL HARDWARE (Según esquema Dumpy+ conexiones.html)
 # ==============================================================================
@@ -55,10 +55,12 @@ PESO_DETECTAR_G = 5.0      # Mínimo para considerar que hay un objeto en la cab
 TOLERANCIA_ESTABLE_G = 2.0 # Variación máxima para considerar el peso estabilizado
 # Servos de rotación continua (segundos de giro desde reposo y pulso PWM en us)
 SERVO_NEUTRO_US = 1500
-S1_T = {"reposo": 0.0, "aceptado": 0.5, "invalido": -0.5}
+S1_T = {"reposo": 0.0, "aceptado": 0.8, "invalido": -0.9}
 VEL_US_S1 = 200
 S2_T = {"reposo": 0.0, "lata": 0.4, "botella": -0.4}
 VEL_US_S2 = 200
+ 
+ 
 # Tiempos de contrato API (segundos)
 INTERVALO_HEARTBEAT_S = 5   # Reporte periódico de EMPTY/OCCUPIED (validez 15 s en backend)
 POLL_SESSION_S = 3          # Consulta periódica; además se revalida antes de iniciar cada ciclo

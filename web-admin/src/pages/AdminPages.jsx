@@ -231,11 +231,19 @@ export function UsersPage() {
 
 const emptyCategory = { nombre_categoria: "", peso_minimo: "", peso_maximo: "", puntos_otorgados: "" };
 
+function gramsToKilograms(value) {
+  return Number((Number(value) / 1000).toFixed(3));
+}
+
+function kilogramsToGrams(value) {
+  return value === null || value === undefined ? "" : Number(value) * 1000;
+}
+
 function categoryPayload(form) {
   return {
     nombre_categoria: form.nombre_categoria.trim(),
-    peso_minimo: form.peso_minimo === "" ? null : Number(form.peso_minimo),
-    peso_maximo: form.peso_maximo === "" ? null : Number(form.peso_maximo),
+    peso_minimo: form.peso_minimo === "" ? null : gramsToKilograms(form.peso_minimo),
+    peso_maximo: form.peso_maximo === "" ? null : gramsToKilograms(form.peso_maximo),
     puntos_otorgados: Number(form.puntos_otorgados),
   };
 }
@@ -269,8 +277,8 @@ export function CategoriesPage() {
     setEditingId(category.id_categoria);
     setForm({
       nombre_categoria: category.nombre_categoria,
-      peso_minimo: category.peso_minimo ?? "",
-      peso_maximo: category.peso_maximo ?? "",
+      peso_minimo: kilogramsToGrams(category.peso_minimo),
+      peso_maximo: kilogramsToGrams(category.peso_maximo),
       puntos_otorgados: category.puntos_otorgados,
     });
     setError("");
@@ -309,8 +317,8 @@ export function CategoriesPage() {
 
   const columns = [
     { key: "nombre_categoria", label: "Categoría", render: (item) => <strong>{item.nombre_categoria}</strong> },
-    { key: "peso_minimo", label: "Peso mínimo", render: (item) => <NumberValue value={item.peso_minimo} suffix=" g" /> },
-    { key: "peso_maximo", label: "Peso máximo", render: (item) => <NumberValue value={item.peso_maximo} suffix=" g" /> },
+    { key: "peso_minimo", label: "Peso mínimo", render: (item) => <NumberValue value={kilogramsToGrams(item.peso_minimo)} suffix=" g" /> },
+    { key: "peso_maximo", label: "Peso máximo", render: (item) => <NumberValue value={kilogramsToGrams(item.peso_maximo)} suffix=" g" /> },
     { key: "puntos_otorgados", label: "Puntos por objeto", render: (item) => <span className="points-value"><NumberValue value={item.puntos_otorgados} /> pts</span> },
     { key: "actions", label: "", render: (item) => <button className="button button-small button-quiet" onClick={() => startEdit(item)}>Editar</button> },
   ];
@@ -331,8 +339,8 @@ export function CategoriesPage() {
           <div className="form-grid">
             <label className="field"><span>Nombre de categoría</span><input required maxLength={50} value={form.nombre_categoria} onChange={(event) => setForm({ ...form, nombre_categoria: event.target.value })} placeholder="Ej. Botella plástica" /></label>
             <label className="field"><span>Puntos otorgados</span><input type="number" min="0" step="1" required value={form.puntos_otorgados} onChange={(event) => setForm({ ...form, puntos_otorgados: event.target.value })} placeholder="0" /></label>
-            <label className="field"><span>Peso mínimo (g) <small>Opcional</small></span><input type="number" min="0" step="0.001" value={form.peso_minimo} onChange={(event) => setForm({ ...form, peso_minimo: event.target.value })} placeholder="Sin mínimo" /></label>
-            <label className="field"><span>Peso máximo (g) <small>Opcional</small></span><input type="number" min="0" step="0.001" value={form.peso_maximo} onChange={(event) => setForm({ ...form, peso_maximo: event.target.value })} placeholder="Sin máximo" /></label>
+            <label className="field"><span>Peso mínimo (g) <small>Opcional</small></span><input type="number" min="0" step="1" value={form.peso_minimo} onChange={(event) => setForm({ ...form, peso_minimo: event.target.value })} placeholder="Sin mínimo" /></label>
+            <label className="field"><span>Peso máximo (g) <small>Opcional</small></span><input type="number" min="0" step="1" value={form.peso_maximo} onChange={(event) => setForm({ ...form, peso_maximo: event.target.value })} placeholder="Sin máximo" /></label>
           </div>
           <div className="form-actions"><button type="button" className="button button-secondary" onClick={() => setForm(null)}>Cancelar</button><button className="button button-primary" disabled={saving}>{saving ? "Guardando…" : "Guardar categoría"}</button></div>
         </form>

@@ -127,8 +127,11 @@ docker compose ps
 docker compose exec api python -m alembic upgrade head
 ```
 
-La migración actual en el repositorio es `20261204_0006`. Verifica la revisión
-aplicada y el estado de la API:
+La migración actual en el repositorio es `20261204_0007`. Esta revisión agrega
+las categorías estándar que falten: botella plástica (10 puntos), cartón (0),
+lata (15) y vidrio (0). Los puntos se pueden editar desde el panel
+administrativo; los rangos de peso quedan sin configurar hasta realizar
+pruebas físicas. Verifica la revisión aplicada y el estado de la API:
 
 ```powershell
 docker compose exec api python -m alembic current

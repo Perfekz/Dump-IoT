@@ -155,8 +155,12 @@ La revisión `20261128_0002_rewards_and_machine_events` agrega premios,
 historial de canjes, eventos de clasificación idempotentes y la restricción del
 saldo de puntos. La revisión `20261203_0003_classification_decision` agrega la
 decisión de aceptación persistida a los eventos.
+La revisión `20261204_0007_seed_material_categories` agrega las categorías
+estándar que falten con los puntos iniciales definidos para este proyecto:
+botella plástica 10, cartón 0, lata 15 y vidrio 0.
 
-Los límites de peso y puntos guardados en las categorías deben configurarse
-después de las pruebas físicas. Los rangos del módulo de aceptación son valores
-provisionales separados; deben reconciliarse con las categorías antes de
-conectar una aceptación con una transacción de puntos.
+Los puntos iniciales se pueden editar desde el panel administrativo. Los
+límites de peso quedan sin configurar y deben definirse después de las pruebas
+físicas. Los rangos del módulo de aceptación son valores provisionales
+separados; deben reconciliarse con las categorías antes de conectar una
+aceptación con una transacción de puntos.
