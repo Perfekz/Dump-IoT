@@ -9,7 +9,7 @@ import {
   View,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
-import { AppButton, LoadingState } from "./src/components/Shared";
+import { AppButton, LoadingState, Page } from "./src/components/Shared";
 import AuthScreen from "./src/screens/AuthScreen";
 import HistoryScreen from "./src/screens/HistoryScreen";
 import HomeScreen from "./src/screens/HomeScreen";
@@ -17,7 +17,10 @@ import ProfileScreen from "./src/screens/ProfileScreen";
 import RewardsScreen from "./src/screens/RewardsScreen";
 import ScannerScreen from "./src/screens/ScannerScreen";
 import { apiRequest, ApiError } from "./src/services/api";
-import { parseMachineDeepLink } from "./src/services/machineSessions";
+import {
+  getAnonymousMachineSessionSummary,
+  parseMachineDeepLink,
+} from "./src/services/machineSessions";
 import { readToken, removeToken, writeToken } from "./src/services/tokenStorage";
 import { colors } from "./src/theme";
 
@@ -31,6 +34,8 @@ const menuItems = [
 
 export default function App() {
   const [session, setSession] = useState(null);
+  const [anonymousSession, setAnonymousSession] = useState(null);
+  const [registerAfterGuest, setRegisterAfterGuest] = useState(false);
   const [ready, setReady] = useState(false);
   const [startupMessage, setStartupMessage] = useState("");
   const [pendingMachineId, setPendingMachineId] = useState(null);
@@ -95,7 +100,25 @@ export default function App() {
     }
     await writeToken(token);
     setStartupMessage("");
+    setAnonymousSession(null);
+    setRegisterAfterGuest(false);
     setSession({ token, user });
+  }, []);
+
+  const handleContinueAsGuest = useCallback(async () => {
+    const guestSession = await apiRequest("/anonymous-sessions", { method: "POST" });
+    setStartupMessage("");
+    setAnonymousSession(guestSession);
+  }, []);
+
+  const handleCreateAccountFromGuest = useCallback(() => {
+    setAnonymousSession(null);
+    setRegisterAfterGuest(true);
+  }, []);
+
+  const handleExitGuest = useCallback(() => {
+    setAnonymousSession(null);
+    setRegisterAfterGuest(false);
   }, []);
 
   const updateUser = useCallback((user) => {
@@ -125,10 +148,32 @@ export default function App() {
   }
 
   if (!session) {
+    if (anonymousSession) {
+      return (
+        <SafeAreaView style={styles.root}>
+          <StatusBar style="dark" />
+          <AppShell
+            anonymousSession={anonymousSession}
+            onCreateAccount={handleCreateAccountFromGuest}
+            onLogout={handleExitGuest}
+            onMachineLinkHandled={clearPendingMachineLink}
+            onUserUpdated={updateUser}
+            initialMachineId={pendingMachineId}
+            session={null}
+          />
+        </SafeAreaView>
+      );
+    }
+
     return (
       <SafeAreaView style={styles.root}>
         <StatusBar style="dark" />
-        <AuthScreen message={startupMessage} onAuthenticated={handleAuthenticated} />
+        <AuthScreen
+          initialRegistering={registerAfterGuest}
+          message={startupMessage}
+          onAuthenticated={handleAuthenticated}
+          onContinueAsGuest={handleContinueAsGuest}
+        />
       </SafeAreaView>
     );
   }
@@ -144,10 +189,24 @@ export default function App() {
   );
 }
 
-function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachineLinkHandled }) {
+function AppShell({
+  session,
+  anonymousSession,
+  onUserUpdated,
+  onLogout,
+  onCreateAccount,
+  initialMachineId,
+  onMachineLinkHandled,
+}) {
   const [screen, setScreen] = useState(initialMachineId ? "scanner" : "home");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [guestSummary, setGuestSummary] = useState(null);
+  const [guestSessionFinished, setGuestSessionFinished] = useState(false);
   const activeItem = menuItems.find((item) => item.id === screen) || menuItems[0];
+  const updateGuestSummary = useCallback((summary) => {
+    setGuestSummary(summary);
+    setGuestSessionFinished(Boolean(summary));
+  }, []);
 
   useEffect(() => {
     if (initialMachineId) setScreen("scanner");
@@ -177,11 +236,13 @@ function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachin
           onPress={() => navigate("profile")}
           style={styles.avatar}
         >
-          <Text style={styles.avatarText}>{session.user.nombre.slice(0, 1).toUpperCase()}</Text>
+          <Text style={styles.avatarText}>
+            {session?.user?.nombre.slice(0, 1).toUpperCase() || "I"}
+          </Text>
         </Pressable>
       </View>
       <View style={styles.content}>
-        {screen === "home" ? (
+        {screen === "home" && session ? (
           <HomeScreen
             onNavigate={navigate}
             onUserUpdated={onUserUpdated}
@@ -189,11 +250,27 @@ function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachin
             user={session.user}
           />
         ) : null}
-        {screen === "history" ? <HistoryScreen token={session.token} /> : null}
-        {screen === "rewards" ? (
-          <RewardsScreen onUserUpdated={onUserUpdated} token={session.token} user={session.user} />
+        {screen === "home" && anonymousSession ? (
+          <GuestHomeScreen
+            anonymousSession={anonymousSession}
+            guestSessionFinished={guestSessionFinished}
+            onCreateAccount={onCreateAccount}
+            onNavigate={navigate}
+            onSummaryUpdated={setGuestSummary}
+            summary={guestSummary}
+          />
         ) : null}
-        {screen === "profile" ? (
+        {screen === "history" && session ? <HistoryScreen token={session.token} /> : null}
+        {screen === "rewards" ? (
+          <RewardsScreen
+            anonymousSession={anonymousSession}
+            onCreateAccount={onCreateAccount}
+            onUserUpdated={onUserUpdated}
+            token={session?.token}
+            user={session?.user}
+          />
+        ) : null}
+        {screen === "profile" && session ? (
           <ProfileScreen
             onLogout={onLogout}
             onUserUpdated={onUserUpdated}
@@ -201,12 +278,21 @@ function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachin
             user={session.user}
           />
         ) : null}
+        {anonymousSession && (screen === "history" || screen === "profile") ? (
+          <GuestAccountRequiredScreen
+            onCreateAccount={onCreateAccount}
+            title={screen === "history" ? "Historial" : "Mi perfil"}
+          />
+        ) : null}
         {screen === "scanner" ? (
           <ScannerScreen
+            anonymousSession={anonymousSession}
             initialMachineId={initialMachineId}
             onMachineLinkHandled={onMachineLinkHandled}
+            onNavigate={navigate}
+            onGuestSummaryUpdated={updateGuestSummary}
             onUserUpdated={onUserUpdated}
-            token={session.token}
+            token={session?.token}
           />
         ) : null}
       </View>
@@ -222,7 +308,7 @@ function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachin
             <View style={styles.drawerTop}>
               <View>
                 <Text style={styles.drawerBrand}>Dump-IoT</Text>
-                <Text style={styles.drawerUser}>{session.user.nombre}</Text>
+                <Text style={styles.drawerUser}>{session?.user?.nombre || "Invitado"}</Text>
               </View>
               <Pressable
                 accessibilityLabel="Cerrar menú"
@@ -244,12 +330,98 @@ function AppShell({ session, onUserUpdated, onLogout, initialMachineId, onMachin
                 <Text style={styles.menuDescription}>{item.description}</Text>
               </Pressable>
             ))}
-            <AppButton onPress={onLogout} title="Cerrar sesión" variant="danger" />
+            <AppButton
+              onPress={onLogout}
+              title={anonymousSession ? "Salir de invitado" : "Cerrar sesión"}
+              variant="danger"
+            />
             <Text style={styles.drawerFooter}>{activeItem.label}</Text>
           </View>
         </View>
       </Modal>
     </SafeAreaView>
+  );
+}
+
+function GuestHomeScreen({
+  anonymousSession,
+  summary,
+  guestSessionFinished,
+  onSummaryUpdated,
+  onNavigate,
+  onCreateAccount,
+}) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (guestSessionFinished) return;
+    let active = true;
+    setLoading(true);
+    getAnonymousMachineSessionSummary(anonymousSession)
+      .then((nextSummary) => {
+        if (active) {
+          onSummaryUpdated(nextSummary);
+          setError("");
+        }
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [anonymousSession, guestSessionFinished, onSummaryUpdated]);
+
+  return (
+    <Page>
+      <Text style={styles.guestTitle}>¡Bienvenido!</Text>
+      <Text style={styles.guestSubtitle}>Recicla y revisa los resultados de esta sesión.</Text>
+      <View style={styles.guestCard}>
+        <Text style={styles.guestCardTitle}>Resumen de tu sesión</Text>
+        {loading ? <LoadingState label="Consultando los puntos de la sesión..." /> : null}
+        {error ? <Text style={styles.guestError}>{error}</Text> : null}
+        {!loading && !error ? (
+          <>
+            <GuestSummaryRow label="Botellas plásticas" value={summary?.botellas_plasticas ?? 0} />
+            <GuestSummaryRow label="Latas" value={summary?.latas ?? 0} />
+            <GuestSummaryRow label="Objetos inválidos" value={summary?.objetos_invalidos ?? 0} />
+            <GuestSummaryRow label="Puntos de la sesión" value={`${summary?.puntos_obtenidos ?? 0} pts`} />
+          </>
+        ) : null}
+        <Text style={styles.guestNote}>
+          Como invitado, tus puntos son temporales y no se guardan en una cuenta ni en el historial.
+        </Text>
+      </View>
+      <AppButton onPress={() => onNavigate("scanner")} title="Escanear máquina" />
+      <AppButton onPress={() => onNavigate("rewards")} title="Ver premios" variant="secondary" />
+      <AppButton onPress={onCreateAccount} title="Crear cuenta" variant="secondary" />
+    </Page>
+  );
+}
+
+function GuestSummaryRow({ label, value }) {
+  return (
+    <View style={styles.guestSummaryRow}>
+      <Text style={styles.guestSummaryLabel}>{label}</Text>
+      <Text style={styles.guestSummaryValue}>{value}</Text>
+    </View>
+  );
+}
+
+function GuestAccountRequiredScreen({ title, onCreateAccount }) {
+  return (
+    <Page>
+      <Text style={styles.guestTitle}>{title}</Text>
+      <View style={styles.guestCard}>
+        <Text style={styles.guestCardTitle}>Función para cuentas registradas</Text>
+        <Text style={styles.guestSubtitle}>
+          Crea una cuenta para guardar tus puntos, consultar el historial y acceder a las funciones de tu perfil.
+        </Text>
+        <AppButton onPress={onCreateAccount} title="Crear cuenta" />
+      </View>
+    </Page>
   );
 }
 
@@ -305,4 +477,27 @@ const styles = StyleSheet.create({
   menuLabelSelected: { color: colors.greenDark },
   menuDescription: { color: colors.muted, fontSize: 12 },
   drawerFooter: { color: colors.muted, fontSize: 11, marginTop: "auto", textAlign: "center" },
+  guestTitle: { color: colors.ink, fontSize: 24, fontWeight: "800" },
+  guestSubtitle: { color: colors.muted, fontSize: 14, lineHeight: 20 },
+  guestCard: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 12,
+    padding: 16,
+  },
+  guestCardTitle: { color: colors.ink, fontSize: 17, fontWeight: "800" },
+  guestSummaryRow: {
+    alignItems: "center",
+    borderBottomColor: colors.border,
+    borderBottomWidth: 1,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    minHeight: 42,
+  },
+  guestSummaryLabel: { color: colors.ink, flex: 1, fontSize: 14, paddingRight: 12 },
+  guestSummaryValue: { color: colors.greenDark, fontSize: 15, fontWeight: "800" },
+  guestNote: { color: colors.muted, fontSize: 12, lineHeight: 17 },
+  guestError: { color: colors.danger, fontSize: 14 },
 });

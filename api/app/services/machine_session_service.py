@@ -7,9 +7,11 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.sesion_maquina import SesionMaquina
+from app.models.sesion_anonima import SesionAnonima
 from app.services.recycling_service import (
     RecyclingValidationError,
     award_accepted_session_items,
+    summarize_anonymous_machine_session,
 )
 
 
@@ -69,6 +71,22 @@ def get_active_session_for_user(
     return db.scalar(
         select(SesionMaquina).where(
             SesionMaquina.id_usuario == user_id,
+            SesionMaquina.estado == "ACTIVE",
+        )
+    )
+
+
+def get_active_session_for_anonymous_session(
+    db: Session,
+    *,
+    anonymous_session_id: int,
+    now: datetime | None = None,
+) -> SesionMaquina | None:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    return db.scalar(
+        select(SesionMaquina).where(
+            SesionMaquina.id_sesion_anonima == anonymous_session_id,
             SesionMaquina.estado == "ACTIVE",
         )
     )
@@ -158,19 +176,64 @@ def start_machine_session(
     machine_id: str,
     now: datetime | None = None,
 ) -> tuple[SesionMaquina, bool]:
+    return _start_machine_session(
+        db,
+        user_id=user_id,
+        anonymous_session_id=None,
+        machine_id=machine_id,
+        now=now,
+    )
+
+
+def start_anonymous_machine_session(
+    db: Session,
+    *,
+    anonymous_session_id: int,
+    machine_id: str,
+    now: datetime | None = None,
+) -> tuple[SesionMaquina, bool]:
+    return _start_machine_session(
+        db,
+        user_id=None,
+        anonymous_session_id=anonymous_session_id,
+        machine_id=machine_id,
+        now=now,
+    )
+
+
+def _start_machine_session(
+    db: Session,
+    *,
+    user_id: int | None,
+    anonymous_session_id: int | None,
+    machine_id: str,
+    now: datetime | None = None,
+) -> tuple[SesionMaquina, bool]:
+    if (user_id is None) == (anonymous_session_id is None):
+        raise ValueError("La sesión de máquina debe tener un usuario o sesión anónima.")
+    if anonymous_session_id is not None and db.get(SesionAnonima, anonymous_session_id) is None:
+        raise ValueError("La sesión anónima no existe.")
+
     current_time = now or datetime.now(timezone.utc)
     normalized_machine_id = machine_id.strip()
     _expire_active_sessions(db, current_time)
 
-    active_for_user = db.scalar(
+    owner_column = (
+        SesionMaquina.id_usuario
+        if user_id is not None
+        else SesionMaquina.id_sesion_anonima
+    )
+    owner_id = user_id if user_id is not None else anonymous_session_id
+
+    active_for_owner = db.scalar(
         select(SesionMaquina).where(
-            SesionMaquina.id_usuario == user_id,
+            owner_column == owner_id,
             SesionMaquina.estado == "ACTIVE",
         )
     )
-    if active_for_user is not None:
-        if active_for_user.machine_id == normalized_machine_id:
-            return active_for_user, False
+    if active_for_owner is not None:
+        if active_for_owner.machine_id == normalized_machine_id:
+            return active_for_owner, False
         raise UserHasActiveMachineSessionError(
             "Ya tienes una sesión activa en otra máquina."
         )
@@ -187,6 +250,7 @@ def start_machine_session(
     session = SesionMaquina(
         machine_id=normalized_machine_id,
         id_usuario=user_id,
+        id_sesion_anonima=anonymous_session_id,
         fecha_inicio=current_time,
         fecha_expiracion=current_time + SESSION_DURATION,
         estado="ACTIVE",
@@ -198,15 +262,15 @@ def start_machine_session(
         return session, True
     except IntegrityError:
         db.rollback()
-        active_for_user = db.scalar(
+        active_for_owner = db.scalar(
             select(SesionMaquina).where(
-                SesionMaquina.id_usuario == user_id,
+                owner_column == owner_id,
                 SesionMaquina.estado == "ACTIVE",
             )
         )
-        if active_for_user is not None:
-            if active_for_user.machine_id == normalized_machine_id:
-                return active_for_user, False
+        if active_for_owner is not None:
+            if active_for_owner.machine_id == normalized_machine_id:
+                return active_for_owner, False
             raise UserHasActiveMachineSessionError(
                 "Ya tienes una sesión activa en otra máquina."
             )
@@ -223,6 +287,48 @@ def start_machine_session(
     except SQLAlchemyError:
         db.rollback()
         raise
+
+
+def finish_anonymous_machine_session(
+    db: Session,
+    *,
+    session_id: UUID,
+    anonymous_session_id: int,
+    reason: str | None = None,
+    now: datetime | None = None,
+) -> tuple[SesionMaquina, dict[str, int]]:
+    current_time = now or datetime.now(timezone.utc)
+    _expire_active_sessions(db, current_time)
+    session = db.scalar(
+        select(SesionMaquina)
+        .where(SesionMaquina.id_sesion_maquina == session_id)
+        .with_for_update()
+    )
+    if session is None:
+        raise MachineSessionNotFoundError("La sesión de máquina no existe.")
+    if session.id_sesion_anonima != anonymous_session_id:
+        raise PermissionError("No puedes finalizar una sesión que no te pertenece.")
+
+    summary = summarize_anonymous_machine_session(
+        db,
+        machine_session_id=session.id_sesion_maquina,
+    )
+    if session.estado == "ACTIVE":
+        if not machine_chamber_is_ready(session, now=current_time):
+            raise MachineNotReadyError(
+                "La máquina debe reportar la cámara vacía recientemente antes de finalizar."
+            )
+        session.estado = "FINISHED"
+        session.fecha_fin = current_time
+        session.motivo_cierre = reason
+        try:
+            db.commit()
+            db.refresh(session)
+        except SQLAlchemyError:
+            db.rollback()
+            raise
+
+    return session, summary
 
 
 def finish_machine_session(
@@ -260,7 +366,9 @@ def finish_machine_session(
         session.id_usuario_cierre = actor_user_id
         session.motivo_cierre = reason
     try:
-        _, transaction_created = award_accepted_session_items(db, session=session)
+        transaction_created = False
+        if session.id_sesion_anonima is None:
+            _, transaction_created = award_accepted_session_items(db, session=session)
         if session_updated or transaction_created:
             db.commit()
             db.refresh(session)

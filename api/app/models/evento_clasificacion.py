@@ -33,7 +33,9 @@ class EventoClasificacion(Base):
             "(material_confirmado IS NULL AND decision_efectiva IS NULL "
             "AND id_usuario_revision IS NULL AND fecha_revision IS NULL) OR "
             "(material_confirmado IS NOT NULL AND decision_efectiva IS NOT NULL "
-            "AND id_usuario_revision IS NOT NULL AND fecha_revision IS NOT NULL)"
+            "AND fecha_revision IS NOT NULL AND "
+            "((id_usuario_revision IS NOT NULL AND anonymous_session_id IS NULL) OR "
+            "(id_usuario_revision IS NULL AND anonymous_session_id IS NOT NULL)))"
             ")",
             name="ck_eventos_clasificacion_review_fields",
         ),

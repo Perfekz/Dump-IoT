@@ -19,8 +19,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.dependencies.anonymous import get_current_anonymous_session
 from app.dependencies.auth import get_current_user
 from app.models.evento_clasificacion import EventoClasificacion
+from app.models.sesion_anonima import SesionAnonima
 from app.models.usuario import Usuario
 from app.routers.classifications import get_vision_provider, verify_machine_access
 from app.schemas.classification import (
@@ -48,6 +50,7 @@ from app.services.classification_input import (
 )
 from app.services.machine_session_service import (
     get_active_machine_session,
+    get_active_session_for_anonymous_session,
     get_active_session_for_user,
 )
 from app.services.pending_classification_service import (
@@ -151,14 +154,20 @@ async def post_pending_classification(
                 "message": "No hay una sesión QR activa para esta máquina.",
             },
         )
-    if parsed_metadata.anonymous_session_id is not None:
+    if (
+        parsed_metadata.anonymous_session_id is not None
+        and parsed_metadata.anonymous_session_id != active_session.id_sesion_anonima
+    ):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={
-                "code": "ANONYMOUS_SESSION_NOT_ALLOWED",
-                "message": "El flujo QR usa la sesión de máquina autenticada.",
+                "code": "ANONYMOUS_SESSION_MISMATCH",
+                "message": "La sesión anónima no corresponde a la sesión QR activa.",
             },
         )
+    effective_metadata = parsed_metadata.model_copy(
+        update={"anonymous_session_id": active_session.id_sesion_anonima}
+    )
     image_content = await image.read(MAX_IMAGE_BYTES + 1)
     try:
         validated_image = validate_image(image_content, image.content_type)
@@ -168,12 +177,13 @@ async def post_pending_classification(
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
 
-    fingerprint = request_fingerprint(parsed_metadata, validated_image.content)
+    fingerprint = request_fingerprint(effective_metadata, validated_image.content)
     try:
         existing_pending = pending_classification_store.find_by_event(
-            event_id=parsed_metadata.event_id,
+            event_id=effective_metadata.event_id,
             machine_session_id=machine_session_id,
             user_id=active_session.id_usuario,
+            anonymous_session_id=active_session.id_sesion_anonima,
             request_sha256=fingerprint,
         )
     except PendingReviewConflictError as exc:
@@ -191,7 +201,7 @@ async def post_pending_classification(
             expires_at=existing_pending.expires_at,
             prediction=existing_pending.prediction,
         )
-    if db.get(EventoClasificacion, parsed_metadata.event_id) is not None:
+    if db.get(EventoClasificacion, effective_metadata.event_id) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -229,14 +239,15 @@ async def post_pending_classification(
 
     original_decision = decide_acceptance(
         prediction,
-        weight_g=parsed_metadata.weight_g,
-        metal_detected=parsed_metadata.metal_detected,
+        weight_g=effective_metadata.weight_g,
+        metal_detected=effective_metadata.metal_detected,
     )
     try:
         pending, created = pending_classification_store.create(
             machine_session_id=machine_session_id,
             user_id=active_session.id_usuario,
-            metadata=parsed_metadata,
+            anonymous_session_id=active_session.id_sesion_anonima,
+            metadata=effective_metadata,
             image_bytes=validated_image.content,
             image_media_type=validated_image.media_type,
             prediction=prediction,
@@ -325,6 +336,33 @@ def get_current_pending_object(
 
 
 @router.get(
+    "/anonymous-sessions/{anonymous_session_id}/machine-sessions/current/pending-object",
+    response_model=PendingObjectReviewResponse | None,
+)
+def get_current_anonymous_pending_object(
+    anonymous_session_id: int,
+    anonymous_session: SesionAnonima = Depends(get_current_anonymous_session),
+    db: Session = Depends(get_db),
+) -> PendingObjectReviewResponse | None:
+    if anonymous_session.id_sesion_anonima != anonymous_session_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "ANONYMOUS_SESSION_FORBIDDEN", "message": "La sesión anónima no corresponde."},
+        )
+    session = get_active_session_for_anonymous_session(
+        db,
+        anonymous_session_id=anonymous_session_id,
+    )
+    if session is None:
+        return None
+    item = pending_classification_store.get_for_anonymous_session(
+        anonymous_session_id=anonymous_session_id,
+        machine_session_id=session.id_sesion_maquina,
+    )
+    return _pending_review_response(item) if item is not None else None
+
+
+@router.get(
     "/machine-sessions/current/pending-object/{pending_id}/image",
     summary="Obtener la imagen temporal de un objeto pendiente",
 )
@@ -346,6 +384,56 @@ def get_pending_object_image(
         item = pending_classification_store.get_image(
             pending_id=pending_id,
             user_id=user.id_usuario,
+            machine_session_id=session.id_sesion_maquina,
+        )
+    except PendingObjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail={"code": "PENDING_IMAGE_EXPIRED", "message": str(exc)},
+        ) from exc
+    except PendingObjectForbiddenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "PENDING_OBJECT_FORBIDDEN", "message": str(exc)},
+        ) from exc
+    return Response(
+        content=item.image_bytes,
+        media_type=item.image_media_type,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get(
+    "/anonymous-sessions/{anonymous_session_id}/machine-sessions/current/pending-object/{pending_id}/image",
+    summary="Obtener la imagen de un objeto pendiente anónimo",
+)
+def get_anonymous_pending_object_image(
+    anonymous_session_id: int,
+    pending_id: UUID,
+    anonymous_session: SesionAnonima = Depends(get_current_anonymous_session),
+    db: Session = Depends(get_db),
+) -> Response:
+    if anonymous_session.id_sesion_anonima != anonymous_session_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "ANONYMOUS_SESSION_FORBIDDEN", "message": "La sesión anónima no corresponde."},
+        )
+    session = get_active_session_for_anonymous_session(
+        db,
+        anonymous_session_id=anonymous_session_id,
+    )
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "MACHINE_SESSION_REQUIRED",
+                "message": "No hay una sesión de máquina anónima activa.",
+            },
+        )
+    try:
+        item = pending_classification_store.get_image(
+            pending_id=pending_id,
+            anonymous_session_id=anonymous_session_id,
             machine_session_id=session.id_sesion_maquina,
         )
     except PendingObjectNotFoundError as exc:
@@ -393,11 +481,69 @@ def review_current_pending_object(
                 "message": "No tienes una sesión de máquina activa.",
             },
         )
+    return _review_pending_classification(
+        pending_id=pending_id,
+        payload=payload,
+        machine_session_id=session.id_sesion_maquina,
+        user_id=user.id_usuario,
+        anonymous_session_id=None,
+        db=db,
+    )
+
+
+@router.post(
+    "/anonymous-sessions/{anonymous_session_id}/machine-sessions/current/pending-object/{pending_id}/review",
+    response_model=PendingObjectReviewResult,
+)
+def review_current_anonymous_pending_object(
+    anonymous_session_id: int,
+    pending_id: UUID,
+    payload: PendingObjectReviewRequest,
+    anonymous_session: SesionAnonima = Depends(get_current_anonymous_session),
+    db: Session = Depends(get_db),
+) -> PendingObjectReviewResult:
+    if anonymous_session.id_sesion_anonima != anonymous_session_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "ANONYMOUS_SESSION_FORBIDDEN", "message": "La sesión anónima no corresponde."},
+        )
+    session = get_active_session_for_anonymous_session(
+        db,
+        anonymous_session_id=anonymous_session_id,
+    )
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "MACHINE_SESSION_REQUIRED",
+                "message": "No hay una sesión de máquina anónima activa.",
+            },
+        )
+    return _review_pending_classification(
+        pending_id=pending_id,
+        payload=payload,
+        machine_session_id=session.id_sesion_maquina,
+        user_id=None,
+        anonymous_session_id=anonymous_session_id,
+        db=db,
+    )
+
+
+def _review_pending_classification(
+    *,
+    pending_id: UUID,
+    payload: PendingObjectReviewRequest,
+    machine_session_id: UUID,
+    user_id: int | None,
+    anonymous_session_id: int | None,
+    db: Session,
+) -> PendingObjectReviewResult:
     try:
         item, claimed = pending_classification_store.claim_review(
             pending_id=pending_id,
-            user_id=user.id_usuario,
-            machine_session_id=session.id_sesion_maquina,
+            user_id=user_id,
+            anonymous_session_id=anonymous_session_id,
+            machine_session_id=machine_session_id,
             material=payload.material_confirmado,
         )
     except PendingObjectNotFoundError as exc:
@@ -442,7 +588,7 @@ def review_current_pending_object(
             machine_session_id=item.machine_session_id,
             confirmed_material=payload.material_confirmado,
             effective_decision=effective_decision,
-            reviewed_by_user_id=user.id_usuario,
+            reviewed_by_user_id=user_id,
             reviewed_at=datetime.now(timezone.utc),
         )
     except EventIdConflictError as exc:

@@ -16,5 +16,9 @@ router = APIRouter(prefix="/anonymous-sessions", tags=["sesiones"])
     summary="Crear una sesión anónima",
 )
 def create_session(db: Session = Depends(get_db)) -> AnonymousSessionResponse:
-    session = create_anonymous_session(db)
-    return AnonymousSessionResponse.model_validate(session)
+    session, access_token = create_anonymous_session(db)
+    return AnonymousSessionResponse(
+        id_sesion_anonima=session.id_sesion_anonima,
+        fecha_inicio=session.fecha_inicio,
+        access_token=access_token,
+    )

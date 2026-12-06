@@ -40,7 +40,8 @@ class PendingReviewConflictError(ValueError):
 class PendingClassification:
     pending_id: UUID
     machine_session_id: UUID
-    user_id: int
+    user_id: int | None
+    anonymous_session_id: int | None
     metadata: ClassificationMetadata
     image_bytes: bytes
     image_media_type: str
@@ -80,7 +81,8 @@ class PendingClassificationStore:
         *,
         event_id: UUID,
         machine_session_id: UUID,
-        user_id: int,
+        user_id: int | None,
+        anonymous_session_id: int | None = None,
         request_sha256: str,
     ) -> PendingClassification | None:
         with self._lock:
@@ -91,6 +93,7 @@ class PendingClassificationStore:
                 if (
                     item.machine_session_id != machine_session_id
                     or item.user_id != user_id
+                    or item.anonymous_session_id != anonymous_session_id
                     or item.request_sha256 != request_sha256
                 ):
                     raise PendingReviewConflictError(
@@ -103,7 +106,8 @@ class PendingClassificationStore:
         self,
         *,
         machine_session_id: UUID,
-        user_id: int,
+        user_id: int | None,
+        anonymous_session_id: int | None = None,
         metadata: ClassificationMetadata,
         image_bytes: bytes,
         image_media_type: str,
@@ -112,6 +116,8 @@ class PendingClassificationStore:
         request_sha256: str,
         now: datetime | None = None,
     ) -> tuple[PendingClassification, bool]:
+        if (user_id is None) == (anonymous_session_id is None):
+            raise ValueError("La revisión debe pertenecer a un usuario o sesión anónima.")
         current_time = now or datetime.now(timezone.utc)
         with self._lock:
             self._purge_expired_locked(current_time)
@@ -121,6 +127,7 @@ class PendingClassificationStore:
                         item.request_sha256 != request_sha256
                         or item.machine_session_id != machine_session_id
                         or item.user_id != user_id
+                        or item.anonymous_session_id != anonymous_session_id
                     ):
                         raise PendingReviewConflictError(
                             "El event_id ya está pendiente con otros datos o sesión."
@@ -147,6 +154,7 @@ class PendingClassificationStore:
                 pending_id=uuid4(),
                 machine_session_id=machine_session_id,
                 user_id=user_id,
+                anonymous_session_id=anonymous_session_id,
                 metadata=metadata,
                 image_bytes=image_bytes,
                 image_media_type=image_media_type,
@@ -171,6 +179,23 @@ class PendingClassificationStore:
                 item
                 for item in self._items.values()
                 if item.user_id == user_id
+                and item.anonymous_session_id is None
+                and item.machine_session_id == machine_session_id
+            ]
+            return max(matching, key=lambda item: item.created_at, default=None)
+
+    def get_for_anonymous_session(
+        self,
+        *,
+        anonymous_session_id: int,
+        machine_session_id: UUID,
+    ) -> PendingClassification | None:
+        with self._lock:
+            self._purge_expired_locked(datetime.now(timezone.utc))
+            matching = [
+                item
+                for item in self._items.values()
+                if item.anonymous_session_id == anonymous_session_id
                 and item.machine_session_id == machine_session_id
             ]
             return max(matching, key=lambda item: item.created_at, default=None)
@@ -179,7 +204,8 @@ class PendingClassificationStore:
         self,
         *,
         pending_id: UUID,
-        user_id: int,
+        user_id: int | None = None,
+        anonymous_session_id: int | None = None,
         machine_session_id: UUID,
     ) -> PendingClassification:
         with self._lock:
@@ -187,7 +213,11 @@ class PendingClassificationStore:
             item = self._items.get(pending_id)
             if item is None:
                 raise PendingObjectNotFoundError("El objeto pendiente expiró o no existe.")
-            if item.user_id != user_id or item.machine_session_id != machine_session_id:
+            if (
+                item.user_id != user_id
+                or item.anonymous_session_id != anonymous_session_id
+                or item.machine_session_id != machine_session_id
+            ):
                 raise PendingObjectForbiddenError(
                     "El objeto no pertenece a tu sesión de máquina."
                 )
@@ -201,7 +231,8 @@ class PendingClassificationStore:
         self,
         *,
         pending_id: UUID,
-        user_id: int,
+        user_id: int | None = None,
+        anonymous_session_id: int | None = None,
         machine_session_id: UUID,
         material: MaterialName,
     ) -> tuple[PendingClassification, bool]:
@@ -210,7 +241,11 @@ class PendingClassificationStore:
             item = self._items.get(pending_id)
             if item is None:
                 raise PendingObjectNotFoundError("El objeto pendiente expiró o no existe.")
-            if item.user_id != user_id or item.machine_session_id != machine_session_id:
+            if (
+                item.user_id != user_id
+                or item.anonymous_session_id != anonymous_session_id
+                or item.machine_session_id != machine_session_id
+            ):
                 raise PendingObjectForbiddenError(
                     "El objeto no pertenece a tu sesión de máquina."
                 )

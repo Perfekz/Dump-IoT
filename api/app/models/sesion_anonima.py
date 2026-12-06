@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Integer, func
+from sqlalchemy import DateTime, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -18,6 +18,12 @@ class SesionAnonima(Base):
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
+    )
+    access_token_hash: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+        unique=True,
+        index=True,
     )
 
     historial_reciclaje: Mapped[list["HistorialReciclaje"]] = relationship(

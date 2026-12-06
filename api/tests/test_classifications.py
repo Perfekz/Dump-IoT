@@ -705,3 +705,101 @@ def test_pending_review_requires_active_session_for_matching_machine(monkeypatch
     )
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "INVALID_MACHINE_SESSION"
+
+
+def test_anonymous_pending_review_finishes_without_account_history(monkeypatch) -> None:
+    monkeypatch.setenv("CHAMBER_EMPTY_REQUIRES_CAMERA", "false")
+    set_open_development_auth(monkeypatch)
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-characters")
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_vision_provider,
+        FakeVisionProvider,
+    )
+
+    anonymous_response = client.post("/api/v1/anonymous-sessions")
+    assert anonymous_response.status_code == 201
+    anonymous_session = anonymous_response.json()
+    anonymous_id = anonymous_session["id_sesion_anonima"]
+    guest_headers = {
+        "X-Anonymous-Session-Token": anonymous_session["access_token"],
+    }
+    session_response = client.post(
+        f"/api/v1/anonymous-sessions/{anonymous_id}/machine-sessions",
+        headers=guest_headers,
+        json={"machine_id": "RVM-GUEST"},
+    )
+    assert session_response.status_code == 201
+    machine_session_id = session_response.json()["id_sesion_maquina"]
+
+    with TestSessionLocal() as db:
+        db.add(
+            CategoriaMaterial(
+                nombre_categoria="Botella plástica",
+                puntos_otorgados=7,
+            )
+        )
+        db.commit()
+
+    metadata = create_metadata()
+    metadata["machine_id"] = "RVM-GUEST"
+    submitted = client.post(
+        "/api/v1/classifications/pending",
+        data={
+            "machine_session_id": machine_session_id,
+            "metadata": json.dumps(metadata),
+        },
+        files={"image": ("capture.png", create_png(), "image/png")},
+    )
+    assert submitted.status_code == 202, submitted.text
+    pending_id = submitted.json()["pending_id"]
+    pending_path = (
+        f"/api/v1/anonymous-sessions/{anonymous_id}"
+        f"/machine-sessions/current/pending-object"
+    )
+
+    guest_pending = client.get(pending_path, headers=guest_headers)
+    assert guest_pending.status_code == 200
+    assert guest_pending.json()["pending_id"] == pending_id
+    image = client.get(
+        f"{pending_path}/{pending_id}/image",
+        headers=guest_headers,
+    )
+    assert image.status_code == 200
+    assert image.content == create_png()
+
+    reviewed = client.post(
+        f"{pending_path}/{pending_id}/review",
+        headers=guest_headers,
+        json={"material_confirmado": "BOTELLA_PLASTICA"},
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["decision_efectiva"]["status"] == "ACCEPTED"
+
+    client.post(
+        "/api/v1/machines/RVM-GUEST/chamber-state",
+        json={"estado_camara": "EMPTY"},
+    )
+    finished = client.post(
+        f"/api/v1/anonymous-sessions/{anonymous_id}"
+        f"/machine-sessions/{machine_session_id}/finish",
+        headers=guest_headers,
+        json={},
+    )
+    assert finished.status_code == 200
+    assert finished.json()["resumen"] == {
+        "botellas_plasticas": 1,
+        "latas": 0,
+        "objetos_invalidos": 0,
+        "puntos_obtenidos": 7,
+    }
+
+    with TestSessionLocal() as db:
+        event = db.get(EventoClasificacion, UUID(str(metadata["event_id"])))
+        assert event is not None
+        assert event.anonymous_session_id == anonymous_id
+        assert event.id_usuario_revision is None
+        assert db.scalar(select(func.count()).select_from(HistorialReciclaje)) == 0
+
+    unauthorized = client.get(pending_path)
+    assert unauthorized.status_code == 401

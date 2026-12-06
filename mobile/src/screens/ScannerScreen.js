@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Image, Modal, StyleSheet, Text, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { AppButton, Card, LoadingState, Notice, Page, PageHeading } from "../components/Shared";
 import { apiRequest } from "../services/api";
+import SessionSummaryScreen from "./SessionSummaryScreen";
 import {
   finishMachineSession,
   getCurrentMachineSession,
@@ -31,11 +32,37 @@ function hasRecentEmptyChamberReport(session) {
   return age >= 0 && age <= 15000;
 }
 
+function summarizeRecyclingHistory(history, invalidObjects) {
+  const summary = { plasticBottles: 0, cans: 0, invalidObjects, points: 0 };
+
+  history.forEach((transaction) => {
+    summary.points += Number(transaction.puntos_totales || 0);
+    (transaction.detalles || []).forEach((detail) => {
+      const category = String(detail.nombre_categoria || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "");
+
+      if (category.includes("BOTELLAPLASTICA")) {
+        summary.plasticBottles += Number(detail.cantidad_categoria || 0);
+      } else if (category.includes("LATA")) {
+        summary.cans += Number(detail.cantidad_categoria || 0);
+      }
+    });
+  });
+
+  return summary;
+}
+
 export default function ScannerScreen({
   token,
+  anonymousSession,
   initialMachineId,
   onMachineLinkHandled,
+  onNavigate,
   onUserUpdated,
+  onGuestSummaryUpdated,
 }) {
   const [permission, requestPermission] = useCameraPermissions();
   const [scannedValue, setScannedValue] = useState("");
@@ -49,15 +76,20 @@ export default function ScannerScreen({
   const [reviewing, setReviewing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [invalidObjects, setInvalidObjects] = useState(0);
+  const [sessionSummary, setSessionSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState("");
+  const countedPendingIds = useRef(new Set());
 
   useEffect(() => {
     let active = true;
-    getCurrentMachineSession(token)
+    getCurrentMachineSession(token, anonymousSession)
       .then((session) => { if (active) setMachineSession(session); })
       .catch((requestError) => { if (active) setError(requestError.message); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [token]);
+  }, [anonymousSession, token]);
 
   const reserveMachine = useCallback(async (machineId, qrValue) => {
     setScannedValue(qrValue);
@@ -65,15 +97,18 @@ export default function ScannerScreen({
     setNotice("");
     setSubmitting(true);
     try {
-      const session = await startMachineSession(token, machineId);
+      const session = await startMachineSession(token, machineId, anonymousSession);
+      countedPendingIds.current.clear();
+      setInvalidObjects(0);
       setMachineSession(session);
+      if (anonymousSession) onGuestSummaryUpdated(null);
       setNotice("La sesión de máquina está activa. Finalízala al terminar.");
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setSubmitting(false);
     }
-  }, [token]);
+  }, [anonymousSession, onGuestSummaryUpdated, token]);
 
   useEffect(() => {
     if (!initialMachineId) return;
@@ -86,11 +121,27 @@ export default function ScannerScreen({
   }, [machineSession?.id_sesion_maquina, machineSession?.estado_camara]);
 
   useEffect(() => {
+    if (
+      pendingObject?.status !== "COMPLETED"
+      || !pendingObject.decision_efectiva
+      || !pendingObject.pending_id
+      || countedPendingIds.current.has(pendingObject.pending_id)
+    ) {
+      return;
+    }
+
+    countedPendingIds.current.add(pendingObject.pending_id);
+    if (pendingObject.decision_efectiva.status !== "ACCEPTED") {
+      setInvalidObjects((count) => count + 1);
+    }
+  }, [pendingObject]);
+
+  useEffect(() => {
     if (machineSession?.estado !== "ACTIVE") return undefined;
     let active = true;
     const refreshMachineSession = async () => {
       try {
-        const session = await getCurrentMachineSession(token);
+        const session = await getCurrentMachineSession(token, anonymousSession);
         if (active) {
           setMachineSession(session);
           if (!session) setNotice("La sesión de máquina ya no está activa.");
@@ -104,13 +155,13 @@ export default function ScannerScreen({
       active = false;
       clearInterval(interval);
     };
-  }, [machineSession?.estado, machineSession?.id_sesion_maquina, token]);
+  }, [anonymousSession, machineSession?.estado, machineSession?.id_sesion_maquina, token]);
 
   useEffect(() => {
     if (machineSession?.estado !== "ACTIVE") return undefined;
     const remaining = Math.max(0, new Date(machineSession.fecha_expiracion).getTime() - Date.now());
     const timeout = setTimeout(() => {
-      getCurrentMachineSession(token)
+      getCurrentMachineSession(token, anonymousSession)
         .then((session) => {
           setMachineSession(session);
           if (!session) setNotice("La sesión de máquina expiró.");
@@ -118,7 +169,7 @@ export default function ScannerScreen({
         .catch((requestError) => setError(requestError.message));
     }, remaining + 500);
     return () => clearTimeout(timeout);
-  }, [machineSession?.fecha_expiracion, token]);
+  }, [anonymousSession, machineSession?.fecha_expiracion, token]);
 
   useEffect(() => {
     if (!pendingObject || pendingObject.status !== "PENDING") {
@@ -131,7 +182,7 @@ export default function ScannerScreen({
     setPendingImageUri(null);
     setPendingImageLoading(true);
     setError("");
-    getPendingObjectImage(token, pendingObject.pending_id)
+    getPendingObjectImage(token, pendingObject.pending_id, anonymousSession)
       .then((imageUri) => {
         if (active) setPendingImageUri(imageUri);
       })
@@ -144,7 +195,7 @@ export default function ScannerScreen({
     return () => {
       active = false;
     };
-  }, [pendingObject?.pending_id, pendingObject?.status, token]);
+  }, [anonymousSession, pendingObject?.pending_id, pendingObject?.status, token]);
 
   useEffect(() => {
     if (machineSession?.estado !== "ACTIVE") {
@@ -154,7 +205,7 @@ export default function ScannerScreen({
     let active = true;
     async function refreshPendingObject() {
       try {
-        const pending = await getCurrentPendingObject(token);
+        const pending = await getCurrentPendingObject(token, anonymousSession);
         if (active) {
           setPendingObject((current) => {
             if (!pending) return null;
@@ -177,7 +228,7 @@ export default function ScannerScreen({
       active = false;
       clearInterval(interval);
     };
-  }, [machineSession?.estado, machineSession?.id_sesion_maquina, token]);
+  }, [anonymousSession, machineSession?.estado, machineSession?.id_sesion_maquina, token]);
 
   async function handleBarcode({ data }) {
     setScannedValue(data);
@@ -190,26 +241,76 @@ export default function ScannerScreen({
   }
 
   async function closeSession() {
+    if (!machineSession || submitting) return;
     setSubmitting(true);
     setError("");
     try {
-      await finishMachineSession(
+      const finishResult = await finishMachineSession(
         token,
         machineSession.id_sesion_maquina,
         "Finalizada por el usuario desde la aplicación.",
+        anonymousSession,
       );
       setMachineSession(null);
       setPendingObject(null);
       setScannedValue("");
-      const profile = await apiRequest("/users/me", { token });
-      onUserUpdated(profile);
-      setNotice(
-        `Sesión finalizada. Saldo actualizado: ${profile.puntos_disponibles} puntos.`,
-      );
+      setNotice("");
+      if (anonymousSession) {
+        const summary = finishResult.resumen;
+        onGuestSummaryUpdated(summary);
+        setSessionSummary({
+          plasticBottles: summary.botellas_plasticas,
+          cans: summary.latas,
+          invalidObjects: summary.objetos_invalidos,
+          points: summary.puntos_obtenidos,
+        });
+        setSummaryError("");
+        return;
+      }
+
+      setSessionSummary({
+        plasticBottles: null,
+        cans: null,
+        invalidObjects,
+        points: null,
+      });
+      setSummaryError("");
+      setSummaryLoading(true);
+
+      const finishTime = Date.parse(finishResult.fecha_fin);
+      const historyEnd = Number.isFinite(finishTime)
+        ? new Date(finishTime + 60_000).toISOString()
+        : new Date().toISOString();
+      const [historyResult, profileResult] = await Promise.allSettled([
+        apiRequest("/me/recycling-history", {
+          token,
+          query: {
+            desde: machineSession.fecha_inicio,
+            hasta: historyEnd,
+            limit: 100,
+            offset: 0,
+          },
+        }),
+        apiRequest("/users/me", { token }),
+      ]);
+
+      const summaryErrors = [];
+      if (historyResult.status === "fulfilled") {
+        setSessionSummary(summarizeRecyclingHistory(historyResult.value, invalidObjects));
+      } else {
+        summaryErrors.push(`No se pudo cargar el detalle de reciclaje: ${historyResult.reason.message}`);
+      }
+      if (profileResult.status === "fulfilled") {
+        onUserUpdated(profileResult.value);
+      } else {
+        summaryErrors.push(`No se pudo actualizar tu saldo: ${profileResult.reason.message}`);
+      }
+      setSummaryError(summaryErrors.join(" "));
     } catch (requestError) {
       setError(requestError.message);
     } finally {
       setSubmitting(false);
+      setSummaryLoading(false);
     }
   }
 
@@ -222,7 +323,12 @@ export default function ScannerScreen({
     setReviewing(true);
     setError("");
     try {
-      const result = await reviewPendingObject(token, pendingObject.pending_id, material);
+      const result = await reviewPendingObject(
+        token,
+        pendingObject.pending_id,
+        material,
+        anonymousSession,
+      );
       setPendingObject((current) => current && ({
         ...current,
         status: "COMPLETED",
@@ -251,6 +357,17 @@ export default function ScannerScreen({
       && !pendingReviewInProgress
       && !availabilityAcknowledged,
   );
+
+  if (sessionSummary) {
+    return (
+      <SessionSummaryScreen
+        error={summaryError}
+        loading={summaryLoading}
+        onReturnHome={() => onNavigate("home")}
+        summary={sessionSummary}
+      />
+    );
+  }
 
   return (
     <Page>
@@ -316,13 +433,19 @@ export default function ScannerScreen({
               )}
             </View>
           )}
-          {chamberReady && !pendingReviewInProgress && availabilityAcknowledged ? (
-            <AppButton
-              onPress={closeSession}
-              title="Finalizar sesión y calcular puntos"
-              variant="danger"
-              loading={submitting}
-            />
+          {!pendingReviewInProgress && availabilityAcknowledged ? (
+            <>
+              {!chamberReady ? (
+                <Notice>Espera a que la máquina confirme que la cámara está vacía para finalizar.</Notice>
+              ) : null}
+              <AppButton
+                disabled={!chamberReady}
+                onPress={closeSession}
+                title="Finalizar sesión y calcular puntos"
+                variant="danger"
+                loading={submitting}
+              />
+            </>
           ) : null}
         </Card>
       ) : (
@@ -377,6 +500,10 @@ export default function ScannerScreen({
             title="Finalizar sesión y calcular puntos"
             variant="danger"
           />
+          {!chamberReady ? (
+            <Notice>La confirmación de cámara vacía venció. Espera una actualización de la máquina.</Notice>
+          ) : null}
+          {error ? <Notice>{error}</Notice> : null}
         </View>
       </Modal>
       <Card>

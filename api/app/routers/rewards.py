@@ -39,7 +39,6 @@ def _validate_date_range(start: datetime | None, end: datetime | None) -> None:
 
 @router.get("/prizes", response_model=list[PrizeResponse], summary="Consultar premios disponibles")
 def get_prizes(
-    _: Usuario = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[Premio]:
     return list_prizes(db, active_only=True)

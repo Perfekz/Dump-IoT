@@ -4,8 +4,8 @@ import { AppButton, Card, Field, Notice, Page } from "../components/Shared";
 import { registerUser, signIn } from "../services/api";
 import { colors } from "../theme";
 
-export default function AuthScreen({ onAuthenticated, message }) {
-  const [registering, setRegistering] = useState(false);
+export default function AuthScreen({ onAuthenticated, onContinueAsGuest, message, initialRegistering = false }) {
+  const [registering, setRegistering] = useState(initialRegistering);
   const [nombre, setNombre] = useState("");
   const [correo, setCorreo] = useState("");
   const [contrasena, setContrasena] = useState("");
@@ -23,6 +23,18 @@ export default function AuthScreen({ onAuthenticated, message }) {
       await onAuthenticated(session.access_token);
     } catch (requestError) {
       setError(requestError.message || "No se pudo completar la solicitud.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function continueAsGuest() {
+    setError("");
+    setLoading(true);
+    try {
+      await onContinueAsGuest();
+    } catch (requestError) {
+      setError(requestError.message || "No se pudo iniciar una sesión anónima.");
     } finally {
       setLoading(false);
     }
@@ -80,7 +92,15 @@ export default function AuthScreen({ onAuthenticated, message }) {
             title={registering ? "Ya tengo una cuenta" : "Crear cuenta nueva"}
             variant="secondary"
           />
-          <Text style={styles.footnote}>Acceso exclusivo para cuentas de usuario, no administradores.</Text>
+          <AppButton
+            loading={loading}
+            onPress={continueAsGuest}
+            title="Continuar como invitado"
+            variant="secondary"
+          />
+          <Text style={styles.footnote}>
+            Los puntos y canjes son exclusivos para cuentas registradas. El acceso invitado permite continuar sin cuenta.
+          </Text>
         </Card>
       </Page>
     </KeyboardAvoidingView>

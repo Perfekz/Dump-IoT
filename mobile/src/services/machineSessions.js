@@ -7,37 +7,77 @@ export function parseMachineDeepLink(value) {
   return match ? match[1] : null;
 }
 
-export function getCurrentMachineSession(token) {
-  return apiRequest("/machine-sessions/current", { token });
+function anonymousMachineSessionPath(anonymousSession, suffix = "") {
+  return anonymousSession
+    ? `/anonymous-sessions/${anonymousSession.id_sesion_anonima}/machine-sessions${suffix}`
+    : `/machine-sessions${suffix}`;
 }
 
-export function startMachineSession(token, machineId) {
-  return apiRequest("/machine-sessions", {
+export function getCurrentMachineSession(token, anonymousSession) {
+  return apiRequest(anonymousMachineSessionPath(anonymousSession, "/current"), {
     token,
+    anonymousToken: anonymousSession?.access_token,
+  });
+}
+
+export function getAnonymousMachineSessionSummary(anonymousSession) {
+  return apiRequest(
+    anonymousMachineSessionPath(
+      anonymousSession,
+      `/current/summary`,
+    ),
+    { anonymousToken: anonymousSession?.access_token },
+  );
+}
+
+export function startMachineSession(token, machineId, anonymousSession) {
+  return apiRequest(anonymousMachineSessionPath(anonymousSession), {
+    token,
+    anonymousToken: anonymousSession?.access_token,
     method: "POST",
     body: { machine_id: machineId },
   });
 }
 
-export function finishMachineSession(token, sessionId, reason) {
-  return apiRequest(`/machine-sessions/${sessionId}/finish`, {
+export function finishMachineSession(token, sessionId, reason, anonymousSession) {
+  const path = anonymousSession
+    ? anonymousMachineSessionPath(anonymousSession, `/${sessionId}/finish`)
+    : `/machine-sessions/${sessionId}/finish`;
+  return apiRequest(path, {
     token,
+    anonymousToken: anonymousSession?.access_token,
     method: "POST",
     body: { motivo: reason },
   });
 }
 
-export function getCurrentPendingObject(token) {
-  return apiRequest("/machine-sessions/current/pending-object", { token });
+export function getCurrentPendingObject(token, anonymousSession) {
+  const path = anonymousSession
+    ? anonymousMachineSessionPath(anonymousSession, "/current/pending-object")
+    : "/machine-sessions/current/pending-object";
+  return apiRequest(path, { token, anonymousToken: anonymousSession?.access_token });
 }
 
-export function getPendingObjectImage(token, pendingId) {
-  return apiImage(`/machine-sessions/current/pending-object/${pendingId}/image`, token);
+export function getPendingObjectImage(token, pendingId, anonymousSession) {
+  const path = anonymousSession
+    ? anonymousMachineSessionPath(
+      anonymousSession,
+      `/current/pending-object/${pendingId}/image`,
+    )
+    : `/machine-sessions/current/pending-object/${pendingId}/image`;
+  return apiImage(path, token, anonymousSession?.access_token);
 }
 
-export function reviewPendingObject(token, pendingId, material) {
-  return apiRequest(`/machine-sessions/current/pending-object/${pendingId}/review`, {
+export function reviewPendingObject(token, pendingId, material, anonymousSession) {
+  const path = anonymousSession
+    ? anonymousMachineSessionPath(
+      anonymousSession,
+      `/current/pending-object/${pendingId}/review`,
+    )
+    : `/machine-sessions/current/pending-object/${pendingId}/review`;
+  return apiRequest(path, {
     token,
+    anonymousToken: anonymousSession?.access_token,
     method: "POST",
     body: { material_confirmado: material },
   });

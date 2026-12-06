@@ -9,6 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.routers.auth import router as auth_router
+from app.routers.anonymous_machine_sessions import router as anonymous_machine_sessions_router
 from app.routers.categories import router as categories_router
 from app.routers.classifications import router as classifications_router
 from app.routers.history import router as history_router
@@ -61,6 +62,7 @@ app = FastAPI(
 )
 app.include_router(classifications_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(anonymous_machine_sessions_router, prefix="/api/v1")
 app.include_router(users_router, prefix="/api/v1")
 app.include_router(categories_router, prefix="/api/v1")
 app.include_router(sessions_router, prefix="/api/v1")

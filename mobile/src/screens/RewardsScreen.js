@@ -8,7 +8,14 @@ function formatDate(value) {
   return new Date(value).toLocaleDateString("es-MX", { day: "numeric", month: "short", year: "numeric" });
 }
 
-export default function RewardsScreen({ token, user, onUserUpdated }) {
+export default function RewardsScreen({
+  token,
+  user,
+  onUserUpdated,
+  anonymousSession,
+  onCreateAccount,
+}) {
+  const guest = Boolean(anonymousSession);
   const [tab, setTab] = useState("catalog");
   const [prizes, setPrizes] = useState([]);
   const [redemptions, setRedemptions] = useState([]);
@@ -21,20 +28,25 @@ export default function RewardsScreen({ token, user, onUserUpdated }) {
     setLoading(true);
     setError("");
     try {
-      const [profile, catalog, history] = await Promise.all([
-        apiRequest("/users/me", { token }),
-        apiRequest("/prizes", { token }),
-        apiRequest("/me/reward-history", { token, query: { limit: 50, offset: 0 } }),
-      ]);
-      onUserUpdated(profile);
-      setPrizes(catalog);
-      setRedemptions(history);
+      if (guest) {
+        setPrizes(await apiRequest("/prizes"));
+        setRedemptions([]);
+      } else {
+        const [profile, catalog, history] = await Promise.all([
+          apiRequest("/users/me", { token }),
+          apiRequest("/prizes", { token }),
+          apiRequest("/me/reward-history", { token, query: { limit: 50, offset: 0 } }),
+        ]);
+        onUserUpdated(profile);
+        setPrizes(catalog);
+        setRedemptions(history);
+      }
     } catch (loadError) {
       setError(loadError.message || "No se pudieron cargar las recompensas.");
     } finally {
       setLoading(false);
     }
-  }, [onUserUpdated, token]);
+  }, [guest, onUserUpdated, token]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -68,13 +80,22 @@ export default function RewardsScreen({ token, user, onUserUpdated }) {
   return (
     <Page>
       <PageHeading
-        title="Mis puntos"
-        subtitle={`Tienes ${user.puntos_disponibles ?? user.puntos_acumulados - user.puntos_canjeados} puntos disponibles.`}
+        title={guest ? "Premios" : "Mis puntos"}
+        subtitle={guest
+          ? "Consulta los premios disponibles en Dump-IoT."
+          : `Tienes ${user.puntos_disponibles ?? user.puntos_acumulados - user.puntos_canjeados} puntos disponibles.`}
       />
-      <View style={styles.tabs}>
-        <Tab title="Recompensas" selected={tab === "catalog"} onPress={() => setTab("catalog")} />
-        <Tab title="Historial" selected={tab === "history"} onPress={() => setTab("history")} />
-      </View>
+      {!guest ? (
+        <View style={styles.tabs}>
+          <Tab title="Recompensas" selected={tab === "catalog"} onPress={() => setTab("catalog")} />
+          <Tab title="Historial" selected={tab === "history"} onPress={() => setTab("history")} />
+        </View>
+      ) : null}
+      {guest ? (
+        <Notice tone="success">
+          Los puntos y canjes requieren una cuenta. Si te interesa alguno de estos premios, crea una cuenta.
+        </Notice>
+      ) : null}
       {error ? <Notice>{error}</Notice> : null}
       {loading ? <LoadingState label="Cargando recompensas..." /> : null}
       {!loading && tab === "catalog" && prizes.length === 0 ? (
@@ -91,6 +112,9 @@ export default function RewardsScreen({ token, user, onUserUpdated }) {
           </View>
         </Card>
       )) : null}
+      {guest && !loading && prizes.length > 0 ? (
+        <AppButton onPress={onCreateAccount} title="Crear cuenta para canjear" />
+      ) : null}
       {!loading && tab === "history" && redemptions.length === 0 ? (
         <EmptyState title="Todavía no tienes canjes" description="Tus recompensas canjeadas aparecerán aquí." />
       ) : null}
@@ -111,15 +135,29 @@ export default function RewardsScreen({ token, user, onUserUpdated }) {
               <Text style={styles.modalTitle}>{selected.nombre_premio}</Text>
               <Text style={styles.description}>{selected.descripcion}</Text>
               <Text style={styles.modalCost}>{selected.puntos_requeridos} puntos</Text>
-              {selected.puntos_requeridos > (user.puntos_disponibles ?? user.puntos_acumulados - user.puntos_canjeados) ? (
+              {guest ? (
+                <>
+                  <Notice tone="success">
+                    Para guardar puntos y canjear este premio, necesitas una cuenta.
+                  </Notice>
+                  <AppButton onPress={onCreateAccount} title="Crear cuenta" />
+                </>
+              ) : null}
+              {!guest && selected.puntos_requeridos > (
+                user.puntos_disponibles ?? user.puntos_acumulados - user.puntos_canjeados
+              ) ? (
                 <Notice>No tienes suficientes puntos para este premio.</Notice>
               ) : null}
-              <AppButton
-                disabled={selected.puntos_requeridos > (user.puntos_disponibles ?? user.puntos_acumulados - user.puntos_canjeados)}
-                loading={redeeming}
-                onPress={confirmRedeem}
-                title="Canjear premio"
-              />
+              {!guest ? (
+                <AppButton
+                  disabled={selected.puntos_requeridos > (
+                    user.puntos_disponibles ?? user.puntos_acumulados - user.puntos_canjeados
+                  )}
+                  loading={redeeming}
+                  onPress={confirmRedeem}
+                  title="Canjear premio"
+                />
+              ) : null}
               <AppButton onPress={() => setSelected(null)} title="Volver" variant="secondary" />
             </View>
           ) : null}

@@ -133,6 +133,66 @@ def award_accepted_session_items(
     return transaction.puntos_totales, True
 
 
+def summarize_anonymous_machine_session(
+    db: Session,
+    *,
+    machine_session_id,
+) -> dict[str, int]:
+    events = list(
+        db.scalars(
+            select(EventoClasificacion).where(
+                EventoClasificacion.id_sesion_maquina == machine_session_id
+            )
+        )
+    )
+    categories_by_name: dict[str, list[CategoriaMaterial]] = {}
+    for category in db.scalars(select(CategoriaMaterial)):
+        categories_by_name.setdefault(
+            _category_key(category.nombre_categoria),
+            [],
+        ).append(category)
+
+    summary = {
+        "botellas_plasticas": 0,
+        "latas": 0,
+        "objetos_invalidos": 0,
+        "puntos_obtenidos": 0,
+    }
+    for event in events:
+        decision = event.decision_efectiva
+        if not isinstance(decision, dict):
+            continue
+        if decision.get("status") != "ACCEPTED":
+            summary["objetos_invalidos"] += 1
+            continue
+        if not event.material_confirmado:
+            raise RecyclingValidationError(
+                "La clasificación aceptada no tiene un material confirmado."
+            )
+
+        category_key = _category_key(event.material_confirmado)
+        matching_categories = categories_by_name.get(category_key, [])
+        if len(matching_categories) != 1:
+            raise RecyclingValidationError(
+                "Debe existir exactamente una categoría configurada para "
+                f"{event.material_confirmado}."
+            )
+        category = matching_categories[0]
+        weight_kg = event.weight_g / Decimal("1000")
+        if not weight_is_allowed(category, weight_kg):
+            raise RecyclingValidationError(
+                f"El peso no está dentro del rango permitido para "
+                f"{category.nombre_categoria}."
+            )
+        summary["puntos_obtenidos"] += category.puntos_otorgados
+        if category_key == _category_key("BOTELLA_PLASTICA"):
+            summary["botellas_plasticas"] += 1
+        elif category_key == _category_key("LATA"):
+            summary["latas"] += 1
+
+    return summary
+
+
 def _stage_recycling_transaction(
     db: Session,
     *,

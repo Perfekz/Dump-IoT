@@ -8,3 +8,4 @@ class AnonymousSessionResponse(BaseModel):
 
     id_sesion_anonima: int
     fecha_inicio: datetime
+    access_token: str

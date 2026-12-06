@@ -18,7 +18,8 @@ class MachineSessionResponse(BaseModel):
 
     id_sesion_maquina: UUID
     machine_id: str
-    id_usuario: int
+    id_usuario: int | None
+    id_sesion_anonima: int | None
     fecha_inicio: datetime
     fecha_expiracion: datetime
     fecha_fin: datetime | None
@@ -55,6 +56,18 @@ class MachineChamberImageResponse(MachineRuntimeStatusResponse):
 
 class MachineSessionFinish(BaseModel):
     motivo: str | None = Field(default=None, max_length=500)
+
+
+class AnonymousMachineSessionSummary(BaseModel):
+    botellas_plasticas: int
+    latas: int
+    objetos_invalidos: int
+    puntos_obtenidos: int
+
+
+class AnonymousMachineSessionFinishResponse(BaseModel):
+    sesion: MachineSessionResponse
+    resumen: AnonymousMachineSessionSummary
 
 
 class MachineSessionRelease(BaseModel):
