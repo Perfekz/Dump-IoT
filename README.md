@@ -1,166 +1,178 @@
+<div align="center">
+
 # Dump-IoT
 
-Repositorio monorepo para el sistema Dump-IoT. La solución está preparada para
-ejecutar la base de datos, la API y el panel administrativo como servicios
-independientes.
+**Máquina expendedora inversa de reciclaje con visión por computadora.**
+Pesa, detecta metal y fotografía cada envase; un modelo YOLO identifica el
+material, la máquina lo clasifica en su contenedor y el usuario gana puntos
+desde la app.
 
-## Estructura
+![ESP32-S3](https://img.shields.io/badge/ESP32--S3-MicroPython-2C2D72?logo=micropython&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![YOLO11](https://img.shields.io/badge/YOLO11n--cls-Ultralytics-111F68)
+![OpenCV](https://img.shields.io/badge/OpenCV-4.12-5C3EE8?logo=opencv&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Expo](https://img.shields.io/badge/Expo-SDK%2058-000020?logo=expo&logoColor=white)
+![React](https://img.shields.io/badge/React-Vite-61DAFB?logo=react&logoColor=black)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+[![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-yellow.svg)](LICENSE)
 
-- `api/`: API FastAPI, migraciones Alembic y pruebas.
-- `web-admin/`: panel administrativo React.
-- `mobile/`: aplicación móvil React Native con Expo y JavaScript.
-- `mobile/`, `firmware/`, `hardware/`, `vision/`: componentes del producto.
-- `docs/`: documentación y diagramas.
-- `docker-compose.yml`: servicios locales de PostgreSQL, API y web.
-- [Contexto técnico, estado actual y pruebas funcionales](docs/contexto-del-proyecto.md).
-- [Guía paso a paso para ejecutar el panel y la app móvil](GUIA_EJECUCION_LOCAL.md).
-- [Guía de trabajo para Persona A (backend y datos)](docs/backend-persona-a.md).
-- [Contrato de clasificación Fog](docs/fog-api-contract.md).
-- [Contrato de integración para firmware](docs/firmware-api-contract.md).
-- [Detección de cabina vacía con cámara](docs/cabin-detection.md).
+<img src="docs/assets/img/maquina-3d-general.jpg" alt="Modelo 3D de la máquina Dump-IoT con sus componentes etiquetados" width="820">
 
-## Ejecución con Docker Compose
+<sub>Modelo 3D de la máquina (50 × 35 × 80 cm). Más vistas en <a href="hardware/README.md">hardware/</a>.</sub>
 
-1. Copia `.env.example` a `.env`, configura `JWT_SECRET_KEY` con al menos 32
-   caracteres y usa `VITE_API_URL=http://api:8000` para el panel en Docker.
-2. Ejecuta `docker compose up -d --build db api web-admin`.
-3. Aplica las migraciones con `docker compose exec api python -m alembic upgrade head`.
-4. Crea el administrador inicial con `docker compose exec api python -m app.bootstrap_admin`.
-5. API: <http://localhost:8000/health>. Panel: <http://localhost:5173>.
+</div>
 
-Para todos los pasos, incluidos los de Expo Go y la conexión desde un teléfono,
-consulta la [guía local de ejecución](GUIA_EJECUCION_LOCAL.md) o el
-[contexto técnico completo](docs/contexto-del-proyecto.md).
+---
 
-## Endpoints del backend
+## Demostración
 
-Configura `JWT_SECRET_KEY` en `.env` con un valor aleatorio de al menos 32
-caracteres. Después de aplicar las migraciones, crea el primer administrador
-desde `api/` con `python -m app.bootstrap_admin`; el registro público solo crea
-cuentas de cliente.
+<!--
+  CÓMO AGREGAR EL VIDEO
+  Opción A (se reproduce dentro del README): en github.com, edita este archivo,
+  arrastra el .mp4 (máx. 10 MB en cuentas gratuitas) a esta línea y GitHub
+  pegará un enlace https://github.com/user-attachments/assets/... Deja ese
+  enlace solo en su propia línea y borra el aviso de abajo.
+  Opción B (YouTube): reemplaza el aviso por
+  [![Video de Dump-IoT](https://img.youtube.com/vi/ID_DEL_VIDEO/maxresdefault.jpg)](https://www.youtube.com/watch?v=ID_DEL_VIDEO)
+-->
 
-Rutas principales bajo `/api/v1`:
+> [!NOTE]
+> El video de demostración de la máquina se agregará aquí.
 
-- `POST /auth/register`, `POST /auth/token`: alta e inicio de sesión.
-- `GET/PATCH /users/me`, `GET /admin/users`: perfil y consulta administrativa.
-- `GET/POST /categories`, `PATCH /categories/{id}`: lectura y gestión admin.
-- `POST /anonymous-sessions`: crear una sesión anónima independiente; aún no
-  implementa una sesión de usuario iniciada por QR ni reserva una máquina.
-- `POST /machine-sessions`, `GET /machine-sessions/current` y
-  `POST /machine-sessions/{id}/finish`: sesión QR autenticada; al finalizar,
-  requiere cámara vacía reciente y sin revisiones pendientes; las
-  clasificaciones aceptadas generan puntos según la categoría.
-- `GET /machines/{machine_id}/session-state`,
-  `POST /machines/{machine_id}/chamber-image` y
-  `POST /machines/{machine_id}/chamber-state`: consulta del estado y reporte
-  autenticado del ESP32. `EMPTY` se confirma con una foto que la API compara
-  con las referencias de cabina vacía; `OCCUPIED` puede reportarse por JSON.
-- `POST /classifications/pending` y las rutas
-  `/machine-sessions/current/pending-object`: revisión temporal de capturas
-  durante una sesión QR activa.
-- `POST /classifications`: recibe imagen y metadatos, devuelve inferencia y
-  decisión provisional; requiere clave de máquina cuando está configurada. El
-  modelo de `integration/models/best.pt` se carga al iniciar la API. Este
-  endpoint persiste el evento y la decisión, pero no crea transacciones ni
-  otorga puntos.
-- `GET /me/recycling-history`, `GET /admin/recycling-history`: historial propio
-  o global con filtros.
-- `GET /prizes`, `GET/POST/PATCH /admin/prizes`: catálogo y gestión de premios.
-- `POST /me/redemptions/{id}`: canjear un premio y descontar puntos de forma
-  atómica.
-- `GET /me/reward-history`, `GET /admin/reward-history`: historial de canjes.
-- `GET /admin/machine-history`: historial de inferencias y decisiones, solo
-  administrador.
+## Cómo funciona
 
-Los endpoints protegidos usan `Authorization: Bearer <token>`. El historial de
-máquina solo contiene eventos con inferencia completada; no almacena imágenes.
-Los eventos previos a la migración de decisiones pueden mostrar
-`decision: null`.
+1. **Escanear.** El usuario escanea el QR de la máquina (`RVM-01`) con la app y
+   la máquina queda reservada para él. También puede usarla sin cuenta, con
+   una sesión anónima.
+2. **Insertar.** Deposita un envase en la cabina. La balanza detecta el peso,
+   el sensor inductivo indica si es metálico y la cámara toma una foto.
+3. **Clasificar.** La API identifica el material con YOLO11n-cls y aplica las
+   reglas de aceptación (material, peso y confianza).
+4. **Confirmar.** El usuario ve la foto en la app y confirma o corrige el
+   material.
+5. **Separar.** Los servos llevan el objeto al contenedor de latas, al de
+   botellas o al de rechazo. La cámara confirma que la cabina quedó vacía.
+6. **Sumar puntos.** Al finalizar la sesión se acreditan los puntos de los
+   objetos aceptados, que luego se canjean por premios.
 
-## Preparar la aplicación móvil
+## Arquitectura
 
-La aplicación móvil usa React Native con Expo SDK 58. Se puede ejecutar
-localmente desde `mobile/` o mediante el contenedor de desarrollo.
+```mermaid
+flowchart LR
+    subgraph maquina["Máquina"]
+        sensores["Balanza HX711<br/>Sensor inductivo<br/>Cámara OV3660"]
+        esp["ESP32-S3<br/>MicroPython"]
+        servos["Servos MG996R"]
+        sensores --> esp --> servos
+    end
 
-### Opción A: ejecución local
+    subgraph fog["Servidor Fog (Docker)"]
+        api["API FastAPI"]
+        yolo["YOLO11n-cls<br/>material"]
+        cv["OpenCV<br/>cabina vacía"]
+        db[("PostgreSQL")]
+        api --> yolo
+        api --> cv
+        api --> db
+    end
 
-Requisitos:
+    app["App móvil<br/>Expo"]
+    panel["Panel admin<br/>React + Vite"]
 
-- Node.js 22 o superior.
-- Expo Go en un dispositivo físico, o un emulador Android/iOS.
-- El dispositivo y el equipo deben estar en la misma red cuando se use LAN.
+    esp -- "foto, peso, metal" --> api
+    api -- "decisión" --> esp
+    app -- "QR, confirmación, puntos" --> api
+    panel -- "categorías, premios, historial" --> api
+```
+
+El ESP32 y el servidor Fog se comunican por Wi-Fi dentro de la red local. La
+API nunca acciona los servos directamente: devuelve una decisión y el firmware
+decide el movimiento.
+
+## Estructura del repositorio
+
+```text
+Dump-IoT/
+├── api/             API FastAPI, migraciones Alembic, pruebas y detector de cabina
+├── web-admin/       Panel administrativo (React + Vite)
+├── mobile/          App para usuarios (React Native + Expo)
+├── firmware/esp32/  Firmware MicroPython de la máquina
+├── vision/          Clasificador YOLO11n-cls y pesos del modelo
+├── hardware/        Esquemático de conexiones y modelos 3D de la cabina
+└── docs/            Guías, arquitectura, contratos de API e histórico
+```
+
+| Componente | Tecnología | Documentación |
+|---|---|---|
+| API y base de datos | FastAPI, SQLAlchemy, Alembic, PostgreSQL 16 | [api/](api/README.md) |
+| Panel administrativo | React 18, Vite | [web-admin/](web-admin/README.md) |
+| App móvil | React Native, Expo SDK 58 | [mobile/](mobile/README.md) |
+| Firmware | MicroPython en ESP32-S3-CAM | [firmware/](firmware/README.md) |
+| Visión | YOLO11n-cls (Ultralytics), OpenCV | [vision/](vision/README.md) |
+| Hardware | ESP32-S3, HX711, LJ12A3-4-Z/BX, MG996R | [hardware/](hardware/README.md) |
+
+## Inicio rápido
+
+Requisitos: Docker Desktop, Node.js 22 y Expo Go en el teléfono.
 
 ```bash
-cd mobile
-npm install
-npm start
+cp .env.example .env            # define JWT_SECRET_KEY (32+ caracteres) y MACHINE_API_KEY
+docker compose up -d --build db api web-admin
+docker compose exec api python -m alembic upgrade head
+docker compose exec api python -m app.bootstrap_admin
 ```
 
-En la ejecución local, configura `EXPO_PUBLIC_API_URL` en `mobile/.env`. En un
-dispositivo físico usa la IP de la computadora en la red local (no
-`localhost`); en el emulador Android usa `10.0.2.2` para acceder al host. Por
-ejemplo, para un teléfono:
+- API: <http://localhost:8000/health> · Swagger: <http://localhost:8000/docs>
+- Panel administrativo: <http://localhost:5173>
 
-```dotenv
-EXPO_PUBLIC_API_URL=http://192.168.1.100:8000
-```
+Siguientes pasos:
 
-Expo detecta automáticamente el host al iniciar con `--lan`. Si necesitas
-definirlo manualmente, pon esta variable en `mobile/.env.local` (no en
-`mobile/.env`):
+- App en el teléfono: [mobile/README.md](mobile/README.md) y la
+  [guía de ejecución local](docs/guias/ejecucion-local.md).
+- Conectar el ESP32: [firmware/README.md](firmware/README.md).
+- Todos los flujos y pruebas: [contexto técnico](docs/arquitectura/contexto-del-proyecto.md).
 
-```dotenv
-REACT_NATIVE_PACKAGER_HOSTNAME=192.168.1.100
-```
+## Documentación
 
-### Opción B: contenedor Expo
+| Documento | Contenido |
+|---|---|
+| [Guía de ejecución local](docs/guias/ejecucion-local.md) | Paso a paso para levantar el panel y la app |
+| [Contexto técnico](docs/arquitectura/contexto-del-proyecto.md) | Estado del prototipo, flujos y pruebas funcionales |
+| [Contrato firmware ↔ API](docs/contratos/firmware-api-contract.md) | Secuencia del ESP32, peticiones y errores |
+| [Contrato de clasificación Fog](docs/contratos/fog-api-contract.md) | Entrada, respuesta y política de aceptación |
+| [Detección de cabina vacía](docs/vision/cabin-detection.md) | Algoritmo OpenCV y procedimiento de calibración |
+| [Índice completo](docs/README.md) | Toda la documentación, incluido el histórico |
 
-El servicio móvil usa el perfil `mobile`, por lo que no se inicia por defecto
-con los servicios de backend:
+## Estado del proyecto
 
-```bash
-docker compose --profile mobile up --build
-```
+Prototipo académico en desarrollo. El software está integrado de punta a punta
+y probado con pruebas automáticas y simulación; la validación en la máquina
+física está en curso.
 
-Antes de iniciarlo, configura en `.env` la IP de la máquina que ejecuta
-Docker, para que el teléfono pueda descargar el bundle y comunicarse con la
-API:
+- [x] API con sesiones QR y anónimas, revisión humana, puntos y premios
+- [x] Clasificación YOLO y reglas de aceptación provisionales
+- [x] Panel administrativo y app móvil
+- [x] Firmware con balanza, sensor inductivo, cámara y servos
+- [x] Balanza HX711 calibrada
+- [ ] Calibrar la detección de cabina vacía: las 11 referencias actuales
+      todavía superan el umbral entre sí
+      ([procedimiento](docs/vision/cabin-detection.md))
+- [ ] Ajustar los rangos de peso y la confianza mínima con muestras reales
+- [ ] Prueba completa del flujo de usuario en la máquina física
 
-```dotenv
-MOBILE_API_URL=http://192.168.1.100:8000
-REACT_NATIVE_PACKAGER_HOSTNAME=192.168.1.100
-```
+## Equipo
 
-Luego abre Expo Go y escanea el QR que muestra el proceso de Expo. Los puertos
-de Metro y Expo están publicados en `8081`, `19000`, `19001` y `19002`.
+Proyecto de **Desarrollo de Software VIII**, Facultad de Ingeniería de Sistemas
+Computacionales, Universidad Tecnológica de Panamá. Grupo 1GS131, profesor
+José Chirú.
 
-El contenedor prepara el entorno de desarrollo y sirve el bundle; el
-emulador o dispositivo sigue siendo necesario para visualizar la aplicación.
+- Erick Hou
+- Genesis Luo
+- Guillermo Mas
+- Shirley Wen
+- Jessica Zheng
 
-Las migraciones se ejecutan desde `api/` con Alembic. `alembic-utils` está
-registrado en el entorno de migraciones para detectar y versionar funciones,
-vistas y otros objetos reemplazables de PostgreSQL durante la generación
-automática:
+## Licencia
 
-```bash
-cd api
-alembic revision --autogenerate -m "describe migration"
-alembic upgrade head
-```
-
-La migración inicial `20261121_0001_initial_er_schema` crea las cinco tablas
-propuestas en el diagrama ER: `usuarios`, `sesiones_anonimas`,
-`categorias_material`, `historial_reciclaje` y `detalle_transaccion`.
-La revisión `20261128_0002_rewards_and_machine_events` agrega premios,
-historial de canjes, eventos de clasificación idempotentes y la restricción del
-saldo de puntos. La revisión `20261203_0003_classification_decision` agrega la
-decisión de aceptación persistida a los eventos.
-La revisión `20261204_0007_seed_material_categories` agrega las categorías
-estándar que falten con los puntos iniciales definidos para este proyecto:
-botella plástica 10, cartón 0, lata 15 y vidrio 0.
-
-Los puntos iniciales se pueden editar desde el panel administrativo. Los
-límites de peso quedan sin configurar y deben definirse después de las pruebas
-físicas. Los rangos del módulo de aceptación son valores provisionales
-separados; deben reconciliarse con las categorías antes de conectar una
-aceptación con una transacción de puntos.
+Distribuido bajo la [licencia MIT](LICENSE).

@@ -10,4 +10,4 @@ dist/
 *.log
 /firmware/esp32/firmware_config.py
 /vision/cabin_captures/
-firmware/esp32/wifi_config.py
+.vscode/

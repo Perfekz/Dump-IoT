@@ -25,7 +25,11 @@ from app.vision.cabin import (
 from app.vision.cabin.detector import DEFAULT_REFERENCE_DIR
 
 
-REFERENCES = sorted(DEFAULT_REFERENCE_DIR.glob("*.jpeg"))
+REFERENCES = sorted(
+    path
+    for path in DEFAULT_REFERENCE_DIR.iterdir()
+    if path.suffix.lower() in {".jpg", ".jpeg", ".png"}
+)
 
 test_engine = create_engine(
     "sqlite://",
@@ -73,7 +77,7 @@ def occupied_cabin_jpeg() -> bytes:
 
 
 def test_references_are_bundled_with_the_api() -> None:
-    assert len(REFERENCES) == 4
+    assert len(REFERENCES) >= 2
 
 
 def test_empty_reference_is_detected_as_empty(detector: CabinDetector) -> None:

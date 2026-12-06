@@ -2,7 +2,24 @@ import socket
 import time
 
 import network
-import wifi_config
+import firmware_config as config
+
+WIFI_TIMEOUT_MS = 20000
+FOG_TIMEOUT_S = 8
+
+
+def parse_fog_url(url):
+    # "http://192.168.1.100:8000" -> ("192.168.1.100", 8000)
+    if not url.startswith("http://"):
+        raise ValueError("La prueba de Wi-Fi solo admite FOG_BASE_URL con http://")
+    host_port = url[len("http://"):].split("/", 1)[0]
+    if ":" in host_port:
+        host, port = host_port.rsplit(":", 1)
+        return host, int(port)
+    return host_port, 80
+
+
+FOG_HOST, FOG_PORT = parse_fog_url(config.FOG_BASE_URL)
 
 
 def connect_wifi():
@@ -10,8 +27,8 @@ def connect_wifi():
     wlan.active(True)
 
     if not wlan.isconnected():
-        wlan.connect(wifi_config.WIFI_SSID, wifi_config.WIFI_PASSWORD)
-        deadline = time.ticks_add(time.ticks_ms(), wifi_config.WIFI_TIMEOUT_MS)
+        wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
+        deadline = time.ticks_add(time.ticks_ms(), WIFI_TIMEOUT_MS)
         while not wlan.isconnected() and time.ticks_diff(
             deadline, time.ticks_ms()
         ) > 0:
@@ -25,15 +42,15 @@ def connect_wifi():
 
 def check_fog_health():
     client = socket.socket()
-    client.settimeout(wifi_config.FOG_TIMEOUT_S)
+    client.settimeout(FOG_TIMEOUT_S)
 
     try:
-        client.connect((wifi_config.FOG_HOST, wifi_config.FOG_PORT))
+        client.connect((FOG_HOST, FOG_PORT))
         request = (
             "GET /health HTTP/1.1\r\n"
             "Host: %s:%d\r\n"
             "Connection: close\r\n\r\n"
-            % (wifi_config.FOG_HOST, wifi_config.FOG_PORT)
+            % (FOG_HOST, FOG_PORT)
         ).encode()
 
         sent = 0

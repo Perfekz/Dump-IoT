@@ -18,15 +18,15 @@ def create_png() -> bytes:
 
 
 def create_model_files(tmp_path: Path) -> Path:
-    integration_dir = tmp_path / "integration"
-    model_path = integration_dir / "models" / "best.pt"
+    vision_dir = tmp_path / "vision"
+    model_path = vision_dir / "models" / "best.pt"
     model_path.parent.mkdir(parents=True)
     model_path.write_bytes(b"test model weights")
-    (integration_dir / "classes.txt").write_text(
+    (vision_dir / "classes.txt").write_text(
         "BOTELLA_PLASTICA\nCARTON\nLATA\nVIDRIO\n",
         encoding="utf-8",
     )
-    (integration_dir / "config.py").write_text("IMAGE_SIZE = 320\n", encoding="utf-8")
+    (vision_dir / "config.py").write_text("IMAGE_SIZE = 320\n", encoding="utf-8")
     return model_path
 
 

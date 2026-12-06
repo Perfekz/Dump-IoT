@@ -1,5 +1,6 @@
 **
 !api/
 !api/**
-!integration/
-!integration/**
+!vision/
+!vision/**
+vision/cabin_captures

@@ -46,7 +46,7 @@ class UltralyticsVisionProvider:
             raise ValueError(f"El mapa de clases está vacío: {classes_path}")
 
         if classifier is None:
-            from integration.yolo_classifier import YOLOClassifier
+            from vision.yolo_classifier import YOLOClassifier
 
             classifier = YOLOClassifier(self._model_path).predict
         self._classifier = classifier
@@ -58,9 +58,9 @@ class UltralyticsVisionProvider:
             for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
                 digest.update(chunk)
 
-        integration_dir = self._model_path.parent.parent
+        vision_dir = self._model_path.parent.parent
         for filename in ("classes.txt", "config.py"):
-            path = integration_dir / filename
+            path = vision_dir / filename
             if not path.is_file():
                 raise FileNotFoundError(
                     f"No se encontró el archivo de configuración: {path}"
