@@ -37,8 +37,7 @@ desde la app.
   [![Video de Dump-IoT](https://img.youtube.com/vi/ID_DEL_VIDEO/maxresdefault.jpg)](https://www.youtube.com/watch?v=ID_DEL_VIDEO)
 -->
 
-> [!NOTE]
-> El video de demostración de la máquina se agregará aquí.
+[![Video de Dump-IoT](https://img.youtube.com/vi/XTXZFWkMDng/hqdefault.jpg)](https://www.youtube.com/watch?v=XTXZFWkMDng)
 
 ## Cómo funciona
 
